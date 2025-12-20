@@ -1,0 +1,291 @@
+use crate::{
+    ast_printer::{Expr, Literal, Stmt},
+    lexer::{Token, TokenType},
+};
+use std::iter::Peekable;
+
+pub struct Parser {}
+
+impl Parser {
+    pub fn parse(tokens: Vec<Token>) -> Result<Vec<Stmt>, String> {
+        let mut stmt: Vec<Stmt> = Vec::new();
+        let mut tokens = tokens.clone().into_iter().peekable();
+
+        while let Some(_) = tokens.peek() {
+            match Parser::parse_declaration(&mut tokens) {
+                Ok(e) => stmt.push(e),
+                Err(e) => return Err(e),
+            }
+        }
+
+        Ok(stmt)
+    }
+
+    fn parse_declaration(
+        tokens: &mut Peekable<impl Iterator<Item = Token>>,
+    ) -> Result<Stmt, String> {
+        match tokens.peek() {
+            Some(token) => match token.kind {
+                TokenType::Var => Parser::parse_var_declaration(tokens),
+                _ => Parser::parse_statement(tokens),
+            },
+            None => Err("Unexpected end of input".to_string()),
+        }
+    }
+
+    fn parse_semicolumn(tokens: &mut Peekable<impl Iterator<Item = Token>>) -> Result<(), String> {
+        match tokens.peek() {
+            Some(Token {
+                kind: TokenType::Semicolon,
+                ..
+            }) => {
+                tokens.next().unwrap();
+                Ok(())
+            }
+            Some(token) => Err(format!("Expected semicolon, found {}", token.kind)),
+            None => Err("Unexpected end of input".to_string()),
+        }
+    }
+
+    fn parse_var_declaration(
+        tokens: &mut Peekable<impl Iterator<Item = Token>>,
+    ) -> Result<Stmt, String> {
+        // we discard the var token
+        tokens.next().unwrap();
+
+        match tokens.peek() {
+            Some(Token {
+                kind: TokenType::Identifier,
+                ..
+            }) => {
+                let ident = tokens.next().unwrap();
+                if let Some(Token {
+                    kind: TokenType::Equal,
+                    ..
+                }) = tokens.peek()
+                {
+                    tokens.next().unwrap();
+                    let expr = Parser::parse_expression(tokens)?;
+                    Parser::parse_semicolumn(tokens)?;
+                    Ok(Stmt::Var(ident, Some(Box::new(expr))))
+                } else {
+                    Parser::parse_semicolumn(tokens)?;
+                    Ok(Stmt::Var(ident, None))
+                }
+            }
+            Some(token) => Err(format!("Expected identifier, found {}", token.kind)),
+            None => Err("Unexpected end of input".to_string()),
+        }
+    }
+
+    fn parse_statement(tokens: &mut Peekable<impl Iterator<Item = Token>>) -> Result<Stmt, String> {
+        match tokens.peek() {
+            Some(token) => match token.kind {
+                TokenType::Print => Parser::parse_print_statement(tokens),
+                TokenType::LeftBrace => Parser::parse_block_statement(tokens),
+                _ => Parser::parse_expression_statement(tokens),
+            },
+            None => Err("Unexpected end of input".to_string()),
+        }
+    }
+
+    fn parse_block_statement(
+        tokens: &mut Peekable<impl Iterator<Item = Token>>,
+    ) -> Result<Stmt, String> {
+        // we discard the left brace token
+        tokens.next().unwrap();
+        let mut statements = Vec::new();
+        while let Some(token) = tokens.peek() {
+            match token.kind {
+                TokenType::RightBrace => {
+                    tokens.next().unwrap();
+                    return Ok(Stmt::Block(statements));
+                }
+                _ => match Parser::parse_declaration(tokens) {
+                    Ok(stmt) => statements.push(stmt),
+                    Err(e) => return Err(e),
+                },
+            }
+        }
+        Err("Unexpected end of input".to_string())
+    }
+
+    fn parse_print_statement(
+        tokens: &mut Peekable<impl Iterator<Item = Token>>,
+    ) -> Result<Stmt, String> {
+        // we discard the print token
+        tokens.next().unwrap();
+        match Parser::parse_expression(tokens) {
+            Ok(expr) => {
+                Parser::parse_semicolumn(tokens)?;
+                return Ok(Stmt::Print(Box::new(expr)));
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn parse_expression_statement(
+        tokens: &mut Peekable<impl Iterator<Item = Token>>,
+    ) -> Result<Stmt, String> {
+        match Parser::parse_expression(tokens) {
+            Ok(expr) => {
+                Parser::parse_semicolumn(tokens)?;
+                return Ok(Stmt::Expression(Box::new(expr)));
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn parse_expression(
+        tokens: &mut Peekable<impl Iterator<Item = Token>>,
+    ) -> Result<Expr, String> {
+        Parser::parse_assignment(tokens)
+    }
+
+    fn parse_assignment(
+        tokens: &mut Peekable<impl Iterator<Item = Token>>,
+    ) -> Result<Expr, String> {
+        let mut expr = Parser::parse_equality(tokens)?;
+
+        while let Some(token) = tokens.peek() {
+            match token.kind {
+                TokenType::Equal => {
+                    tokens.next().unwrap();
+                    let value = Parser::parse_assignment(tokens)?;
+                    match expr {
+                        Expr::Var(t) => {
+                            expr = Expr::Assign(t, Box::new(value));
+                        }
+                        _ => return Err(format!("Invalid assignment target: {}", expr)),
+                    }
+                }
+                _ => break,
+            }
+        }
+        Ok(expr)
+    }
+
+    fn parse_equality(tokens: &mut Peekable<impl Iterator<Item = Token>>) -> Result<Expr, String> {
+        let mut expr = Parser::parse_comparison(tokens)?;
+
+        while let Some(token) = tokens.peek() {
+            match token.kind {
+                TokenType::BangEqual | TokenType::EqualEqual => {
+                    let operator = tokens.next().unwrap();
+                    let right = Parser::parse_comparison(tokens)?;
+                    expr = Expr::Binary(Box::new(expr), operator, Box::new(right));
+                }
+                _ => break,
+            }
+        }
+        Ok(expr)
+    }
+    fn parse_comparison(
+        tokens: &mut Peekable<impl Iterator<Item = Token>>,
+    ) -> Result<Expr, String> {
+        let mut expr = Parser::parse_term(tokens)?;
+
+        while let Some(token) = tokens.peek() {
+            match token.kind {
+                TokenType::Greater
+                | TokenType::GreaterEqual
+                | TokenType::Less
+                | TokenType::LessEqual => {
+                    let operator = tokens.next().unwrap();
+                    let right = Parser::parse_term(tokens)?;
+                    expr = Expr::Binary(Box::new(expr), operator, Box::new(right));
+                }
+                _ => break,
+            }
+        }
+        Ok(expr)
+    }
+    fn parse_term(tokens: &mut Peekable<impl Iterator<Item = Token>>) -> Result<Expr, String> {
+        let mut expr = Parser::parse_factor(tokens)?;
+
+        while let Some(token) = tokens.peek() {
+            match token.kind {
+                TokenType::Plus | TokenType::Minus => {
+                    let operator = tokens.next().unwrap();
+                    let right = Parser::parse_factor(tokens)?;
+                    expr = Expr::Binary(Box::new(expr), operator, Box::new(right));
+                }
+                _ => break,
+            }
+        }
+        Ok(expr)
+    }
+    fn parse_factor(tokens: &mut Peekable<impl Iterator<Item = Token>>) -> Result<Expr, String> {
+        let mut expr = Parser::parse_unary(tokens)?;
+
+        while let Some(token) = tokens.peek() {
+            match token.kind {
+                TokenType::Slash | TokenType::Star => {
+                    let operator = tokens.next().unwrap();
+                    let right = Parser::parse_unary(tokens)?;
+                    expr = Expr::Binary(Box::new(expr), operator, Box::new(right));
+                }
+                _ => break,
+            }
+        }
+        Ok(expr)
+    }
+    fn parse_unary(tokens: &mut Peekable<impl Iterator<Item = Token>>) -> Result<Expr, String> {
+        match tokens.peek() {
+            Some(token) => match token.kind {
+                TokenType::Bang | TokenType::Minus => {
+                    let operator = tokens.next().unwrap();
+                    let right = Parser::parse_unary(tokens)?;
+                    Ok(Expr::Unary(operator, Box::new(right)))
+                }
+                _ => Parser::parse_primary(tokens),
+            },
+            None => Err("Unexpected end of input".to_string()),
+        }
+    }
+    fn parse_primary(tokens: &mut Peekable<impl Iterator<Item = Token>>) -> Result<Expr, String> {
+        match tokens.next() {
+            Some(token) => match token.kind {
+                TokenType::Number => Ok(Expr::Literal(Literal::Number(token.literal.unwrap()))),
+                TokenType::String => Ok(Expr::Literal(Literal::String(token.lexeme))),
+                TokenType::True => Ok(Expr::Literal(Literal::Boolean(true))),
+                TokenType::False => Ok(Expr::Literal(Literal::Boolean(false))),
+                TokenType::Nil => Ok(Expr::Literal(Literal::Nil)),
+                TokenType::Identifier => Ok(Expr::Var(token)),
+                TokenType::LeftParen => match Parser::parse_expression(tokens) {
+                    Ok(expr) => match tokens.next() {
+                        Some(Token {
+                            kind: TokenType::RightParen,
+                            ..
+                        }) => Ok(Expr::Grouping(Box::new(expr))),
+                        Some(token) => {
+                            Err(format!("Unexpected token: {} {}", token.kind, token.lexeme))
+                        }
+                        None => Err("Unexpected end of input".to_string()),
+                    },
+                    Err(err) => Err(err),
+                },
+                _ => Err(format!("Unexpected token: {} {}", token.kind, token.lexeme)),
+            },
+            None => Err("Unexpected end of input".to_string()),
+        }
+    }
+}
+
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parser_simple() {
+        let res = Parser::parse(vec![
+            Token::new(TokenType::Number, "123".to_string(), 1).with_literal(123.0),
+            Token::new(TokenType::Semicolon, ";".to_string(), 1),
+        ]);
+        assert_eq!(
+            res.unwrap(),
+            vec![Stmt::Expression(Box::new(Expr::Literal(Literal::Number(
+                123.0
+            ))))]
+        );
+    }
+}

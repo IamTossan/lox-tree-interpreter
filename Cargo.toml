@@ -1,0 +1,11 @@
+[package]
+name = "lox"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+clap = { version = "4.5.53", features = ["derive"] }
+enum-display = "0.2.1"
+miette = { version = "7.6.0", features = ["fancy"] }
+phf = { version = "0.13.1", features = ["macros"] }
+thiserror = "2.0.17"
