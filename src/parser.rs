@@ -21,6 +21,17 @@ impl Parser {
         Ok(stmt)
     }
 
+    fn consume_token(
+        tokens: &mut Peekable<impl Iterator<Item = Token>>,
+        expected: TokenType,
+    ) -> Result<Token, String> {
+        match tokens.next() {
+            Some(token) if token.kind == expected => Ok(token),
+            Some(token) => Err(format!("Expected {}, found {}", expected, token.kind)),
+            None => Err("Unexpected end of input".to_string()),
+        }
+    }
+
     fn parse_declaration(
         tokens: &mut Peekable<impl Iterator<Item = Token>>,
     ) -> Result<Stmt, String> {
@@ -82,11 +93,36 @@ impl Parser {
         match tokens.peek() {
             Some(token) => match token.kind {
                 TokenType::Print => Parser::parse_print_statement(tokens),
+                TokenType::If => Parser::parse_if_statement(tokens),
                 TokenType::LeftBrace => Parser::parse_block_statement(tokens),
                 _ => Parser::parse_expression_statement(tokens),
             },
             None => Err("Unexpected end of input".to_string()),
         }
+    }
+
+    fn parse_if_statement(
+        tokens: &mut Peekable<impl Iterator<Item = Token>>,
+    ) -> Result<Stmt, String> {
+        Parser::consume_token(tokens, TokenType::If)?;
+
+        Parser::consume_token(tokens, TokenType::LeftParen)?;
+        let condition = Parser::parse_expression(tokens)?;
+        Parser::consume_token(tokens, TokenType::RightParen)?;
+
+        let then_branch = Parser::parse_statement(tokens)?;
+
+        let else_branch = if tokens.peek().map(|t| t.kind) == Some(TokenType::Else) {
+            Parser::consume_token(tokens, TokenType::Else)?;
+            Some(Box::new(Parser::parse_statement(tokens)?))
+        } else {
+            None
+        };
+        Ok(Stmt::If(
+            Box::new(condition),
+            Box::new(then_branch),
+            else_branch,
+        ))
     }
 
     fn parse_block_statement(

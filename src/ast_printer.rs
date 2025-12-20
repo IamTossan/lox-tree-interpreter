@@ -24,12 +24,24 @@ impl Display for Literal {
     }
 }
 
+impl Literal {
+    pub fn is_truthy(&self) -> bool {
+        match self {
+            Literal::Number(n) => *n != 0.0,
+            Literal::String(s) => !s.is_empty(),
+            Literal::Boolean(b) => *b,
+            Literal::Nil => false,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Stmt {
     Expression(Box<Expr>),
     Print(Box<Expr>),
     Var(Token, Option<Box<Expr>>),
     Block(Vec<Stmt>),
+    If(Box<Expr>, Box<Stmt>, Option<Box<Stmt>>),
 }
 
 impl Display for Stmt {
@@ -49,6 +61,15 @@ impl Display for Stmt {
                 write!(f, "{{\n")?;
                 for stmt in stmts {
                     write!(f, "    {}", stmt)?;
+                }
+                write!(f, "}}")
+            }
+            Self::If(condition, then_branch, else_branch) => {
+                write!(f, "if ({}) {{\n", condition)?;
+                write!(f, "    {}", then_branch)?;
+                if let Some(else_branch) = else_branch {
+                    write!(f, "}} else {{\n")?;
+                    write!(f, "    {}", else_branch)?;
                 }
                 write!(f, "}}")
             }
@@ -82,6 +103,15 @@ impl Stmt {
                     stmt.eval(env)?;
                 }
                 env.remove_scope();
+                Ok(())
+            }
+            Stmt::If(condition, then_branch, else_branch) => {
+                let condition = condition.eval(env)?;
+                if condition.is_truthy() {
+                    then_branch.eval(env)?;
+                } else if let Some(else_branch) = else_branch {
+                    else_branch.eval(env)?;
+                }
                 Ok(())
             }
         }
