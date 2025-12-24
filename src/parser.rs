@@ -27,7 +27,10 @@ impl Parser {
     ) -> Result<Token, String> {
         match tokens.next() {
             Some(token) if token.kind == expected => Ok(token),
-            Some(token) => Err(format!("Expected {}, found {}", expected, token.kind)),
+            Some(token) => Err(format!(
+                "Expected {}, found {} ({})",
+                expected, token.kind, token.lexeme
+            )),
             None => Err("Unexpected end of input".to_string()),
         }
     }
@@ -53,7 +56,10 @@ impl Parser {
                 tokens.next().unwrap();
                 Ok(())
             }
-            Some(token) => Err(format!("Expected semicolon, found {}", token.kind)),
+            Some(token) => Err(format!(
+                "Expected semicolon, found {} ({})",
+                token.kind, token.lexeme
+            )),
             None => Err("Unexpected end of input".to_string()),
         }
     }
@@ -93,11 +99,85 @@ impl Parser {
         match tokens.peek() {
             Some(token) => match token.kind {
                 TokenType::Print => Parser::parse_print_statement(tokens),
+                TokenType::While => Parser::parse_while_statement(tokens),
+                TokenType::For => Parser::parse_for_statement(tokens),
                 TokenType::If => Parser::parse_if_statement(tokens),
                 TokenType::LeftBrace => Parser::parse_block_statement(tokens),
                 _ => Parser::parse_expression_statement(tokens),
             },
             None => Err("Unexpected end of input".to_string()),
+        }
+    }
+
+    fn parse_while_statement(
+        tokens: &mut Peekable<impl Iterator<Item = Token>>,
+    ) -> Result<Stmt, String> {
+        Parser::consume_token(tokens, TokenType::While)?;
+
+        Parser::consume_token(tokens, TokenType::LeftParen)?;
+        let condition = Parser::parse_expression(tokens)?;
+        Parser::consume_token(tokens, TokenType::RightParen)?;
+
+        let body = Parser::parse_statement(tokens)?;
+
+        Ok(Stmt::While(Box::new(condition), Box::new(body)))
+    }
+
+    fn parse_for_statement(
+        tokens: &mut Peekable<impl Iterator<Item = Token>>,
+    ) -> Result<Stmt, String> {
+        Parser::consume_token(tokens, TokenType::For)?;
+
+        Parser::consume_token(tokens, TokenType::LeftParen)?;
+
+        let initializer = match tokens.peek() {
+            Some(Token {
+                kind: TokenType::Semicolon,
+                ..
+            }) => {
+                Parser::consume_token(tokens, TokenType::Semicolon)?;
+                None
+            }
+            Some(Token {
+                kind: TokenType::Var,
+                ..
+            }) => Some(Parser::parse_var_declaration(tokens)?),
+            _ => Some(Parser::parse_expression_statement(tokens)?),
+        };
+
+        let condition = match tokens.peek() {
+            Some(Token {
+                kind: TokenType::Semicolon,
+                ..
+            }) => None,
+            _ => Some(Parser::parse_expression(tokens)?),
+        };
+        Parser::consume_token(tokens, TokenType::Semicolon)?;
+
+        let increment = match tokens.peek() {
+            Some(Token {
+                kind: TokenType::RightParen,
+                ..
+            }) => None,
+            _ => Some(Parser::parse_expression(tokens)?),
+        };
+
+        Parser::consume_token(tokens, TokenType::RightParen)?;
+
+        let body = Parser::parse_statement(tokens)?;
+
+        let while_body = match increment {
+            Some(expr) => Stmt::Block(vec![body, Stmt::Expression(Box::new(expr))]),
+            None => Stmt::Block(vec![body]),
+        };
+        let while_stmt = Stmt::While(
+            Box::new(condition.unwrap_or(Expr::Literal(Literal::Boolean(true)))),
+            Box::new(while_body),
+        );
+
+        match initializer {
+            None => Ok(while_stmt),
+            Some(init) => Ok(Stmt::Block(vec![init, while_stmt])),
         }
     }
 

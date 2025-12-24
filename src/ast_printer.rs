@@ -42,6 +42,7 @@ pub enum Stmt {
     Var(Token, Option<Box<Expr>>),
     Block(Vec<Stmt>),
     If(Box<Expr>, Box<Stmt>, Option<Box<Stmt>>),
+    While(Box<Expr>, Box<Stmt>),
 }
 
 impl Display for Stmt {
@@ -60,7 +61,7 @@ impl Display for Stmt {
             Self::Block(stmts) => {
                 write!(f, "{{\n")?;
                 for stmt in stmts {
-                    write!(f, "    {}", stmt)?;
+                    write!(f, "    {}\n", stmt)?;
                 }
                 write!(f, "}}")
             }
@@ -71,6 +72,11 @@ impl Display for Stmt {
                     write!(f, "}} else {{\n")?;
                     write!(f, "    {}", else_branch)?;
                 }
+                write!(f, "}}")
+            }
+            Self::While(condition, body) => {
+                write!(f, "while ({}) {{\n", condition)?;
+                write!(f, "    {}", body)?;
                 write!(f, "}}")
             }
         }
@@ -111,6 +117,12 @@ impl Stmt {
                     then_branch.eval(env)?;
                 } else if let Some(else_branch) = else_branch {
                     else_branch.eval(env)?;
+                }
+                Ok(())
+            }
+            Stmt::While(condition, body) => {
+                while condition.eval(env)?.is_truthy() {
+                    body.eval(env)?;
                 }
                 Ok(())
             }
@@ -169,6 +181,29 @@ impl Expr {
                     TokenType::Slash => match (left, right) {
                         (Literal::Number(l), Literal::Number(r)) => Ok(Literal::Number(l / r)),
                         (l, r) => Err(format!("could not divide {l} and {r}")),
+                    },
+                    TokenType::Less => match (left, right) {
+                        (Literal::Number(l), Literal::Number(r)) => Ok(Literal::Boolean(l < r)),
+                        (l, r) => Err(format!("could not compare {l} and {r}")),
+                    },
+                    TokenType::LessEqual => match (left, right) {
+                        (Literal::Number(l), Literal::Number(r)) => Ok(Literal::Boolean(l <= r)),
+                        (l, r) => Err(format!("could not compare {l} and {r}")),
+                    },
+                    TokenType::Greater => match (left, right) {
+                        (Literal::Number(l), Literal::Number(r)) => Ok(Literal::Boolean(l > r)),
+                        (l, r) => Err(format!("could not compare {l} and {r}")),
+                    },
+                    TokenType::GreaterEqual => match (left, right) {
+                        (Literal::Number(l), Literal::Number(r)) => Ok(Literal::Boolean(l >= r)),
+                        (l, r) => Err(format!("could not compare {l} and {r}")),
+                    },
+                    TokenType::BangEqual => match (left, right) {
+                        (Literal::Number(l), Literal::Number(r)) => Ok(Literal::Boolean(l != r)),
+                        (Literal::String(l), Literal::String(r)) => Ok(Literal::Boolean(l != r)),
+                        (Literal::Boolean(l), Literal::Boolean(r)) => Ok(Literal::Boolean(l != r)),
+                        (Literal::Nil, Literal::Nil) => Ok(Literal::Boolean(false)),
+                        (l, r) => Err(format!("could not compare {l} and {r}")),
                     },
                     _ => Err(format!("unsupported operator: {op}")),
                 }
