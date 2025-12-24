@@ -181,12 +181,12 @@ impl Parser {
     fn parse_assignment(
         tokens: &mut Peekable<impl Iterator<Item = Token>>,
     ) -> Result<Expr, String> {
-        let mut expr = Parser::parse_equality(tokens)?;
+        let mut expr = Parser::parse_or(tokens)?;
 
         while let Some(token) = tokens.peek() {
             match token.kind {
                 TokenType::Equal => {
-                    tokens.next().unwrap();
+                    Parser::consume_token(tokens, TokenType::Equal)?;
                     let value = Parser::parse_assignment(tokens)?;
                     match expr {
                         Expr::Var(t) => {
@@ -194,6 +194,38 @@ impl Parser {
                         }
                         _ => return Err(format!("Invalid assignment target: {}", expr)),
                     }
+                }
+                _ => break,
+            }
+        }
+        Ok(expr)
+    }
+
+    fn parse_or(tokens: &mut Peekable<impl Iterator<Item = Token>>) -> Result<Expr, String> {
+        let mut expr = Parser::parse_and(tokens)?;
+
+        while let Some(token) = tokens.peek() {
+            match token.kind {
+                TokenType::Or => {
+                    let operator = Parser::consume_token(tokens, TokenType::Or)?;
+                    let right = Parser::parse_and(tokens)?;
+                    expr = Expr::Logical(Box::new(expr), operator, Box::new(right));
+                }
+                _ => break,
+            }
+        }
+        Ok(expr)
+    }
+
+    fn parse_and(tokens: &mut Peekable<impl Iterator<Item = Token>>) -> Result<Expr, String> {
+        let mut expr = Parser::parse_equality(tokens)?;
+
+        while let Some(token) = tokens.peek() {
+            match token.kind {
+                TokenType::And => {
+                    let operator = Parser::consume_token(tokens, TokenType::And)?;
+                    let right = Parser::parse_equality(tokens)?;
+                    expr = Expr::Logical(Box::new(expr), operator, Box::new(right));
                 }
                 _ => break,
             }

@@ -126,6 +126,7 @@ pub enum Expr {
     Literal(Literal),
     Var(Token),
     Assign(Token, Box<Expr>),
+    Logical(Box<Expr>, Token, Box<Expr>),
 }
 
 impl Display for Expr {
@@ -137,6 +138,7 @@ impl Display for Expr {
             Expr::Literal(l) => write!(f, "{}", l),
             Expr::Var(name) => write!(f, "{}", name.lexeme),
             Expr::Assign(name, value) => write!(f, "{} = {}", name.lexeme, value),
+            Expr::Logical(left, op, right) => write!(f, "({} {} {})", op.lexeme, left, right),
         }
     }
 }
@@ -197,6 +199,17 @@ impl Expr {
                 let value = value.eval(env)?;
                 env.assign(name.lexeme.clone(), value.clone())?;
                 Ok(value)
+            }
+            Expr::Logical(left, operator, right) => {
+                let left = left.eval(env)?;
+
+                if left.is_truthy() && operator.kind == TokenType::Or {
+                    return Ok(left);
+                }
+                if !left.is_truthy() && operator.kind == TokenType::And {
+                    return Ok(left);
+                }
+                right.eval(env)
             }
         }
     }
