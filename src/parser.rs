@@ -1,5 +1,5 @@
 use crate::{
-    ast_printer::{Expr, Function, Literal, Stmt, UserFunction},
+    interpreter::{Expr, Function, Literal, Stmt, UserFunction},
     lexer::{Token, TokenType},
 };
 use std::iter::Peekable;

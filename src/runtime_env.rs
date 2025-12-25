@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use crate::{
-    ast_printer::{Function, Literal},
     globals::NativeFunction,
+    interpreter::{Function, Literal},
 };
 
 #[derive(Clone)]

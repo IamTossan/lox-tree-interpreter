@@ -3,7 +3,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use crate::{ast_printer::Literal, runtime_env::RuntimeEnv};
+use crate::{interpreter::Literal, runtime_env::RuntimeEnv};
 
 #[derive(Debug, PartialEq, Clone)]
 pub enum NativeFunction {
