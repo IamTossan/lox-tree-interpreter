@@ -8,7 +8,7 @@ use lexer::Lexer;
 use parser::Parser;
 use std::io::{self, Write};
 
-use crate::runtime_env::RuntimeEnv;
+use crate::{interpreter::Right, runtime_env::RuntimeEnv};
 
 pub fn run_file(path: &str) -> Result<(), Box<dyn std::error::Error>> {
     let f = std::fs::read_to_string(path)?;
@@ -52,7 +52,7 @@ fn run(input: &str, env: &mut RuntimeEnv) -> Result<(), Box<dyn std::error::Erro
             for t in ast.iter() {
                 println!("{}", t);
                 let res = t.eval(env);
-                if let Err(err) = res {
+                if let Err(Right::Error(err)) = res {
                     eprintln!("{err:?}");
                 }
             }

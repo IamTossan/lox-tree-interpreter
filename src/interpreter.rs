@@ -6,6 +6,15 @@ use crate::{
     runtime_env::RuntimeEnv,
 };
 
+pub enum Right {
+    Return(Option<Literal>),
+    Error(String),
+}
+fn error(msg: String) -> InterpreterResult {
+    Err(Right::Error(msg))
+}
+pub type InterpreterResult = Result<Literal, Right>;
+
 #[derive(Debug, PartialEq, Clone)]
 pub struct UserFunction(pub Token, pub Vec<Token>, pub Box<Stmt>);
 
@@ -16,9 +25,9 @@ impl Display for UserFunction {
 }
 
 impl UserFunction {
-    pub fn call(&self, env: &mut RuntimeEnv, args: Vec<Literal>) -> Result<Literal, String> {
+    pub fn call(&self, env: &mut RuntimeEnv, args: Vec<Literal>) -> InterpreterResult {
         if args.len() != self.1.len() {
-            return Err(format!(
+            return error(format!(
                 "expected {} arguments but got {}",
                 self.1.len(),
                 args.len()
@@ -49,7 +58,7 @@ impl Display for Function {
 }
 
 impl Function {
-    pub fn call(&self, env: &mut RuntimeEnv, args: Vec<Literal>) -> Result<Literal, String> {
+    pub fn call(&self, env: &mut RuntimeEnv, args: Vec<Literal>) -> InterpreterResult {
         match self {
             Function::Native(func) => func.call(env, args),
             Function::UserDefined(func) => func.call(env, args),
@@ -88,10 +97,10 @@ impl Literal {
             Literal::Function(_) => true,
         }
     }
-    pub fn call(&self, env: &mut RuntimeEnv, args: Vec<Literal>) -> Result<Literal, String> {
+    pub fn call(&self, env: &mut RuntimeEnv, args: Vec<Literal>) -> InterpreterResult {
         match self {
             Literal::Function(f) => return f.call(env, args),
-            _ => Err("Cannot call non-function value".to_string()),
+            _ => error("Cannot call non-function value".to_string()),
         }
     }
 }
@@ -105,6 +114,7 @@ pub enum Stmt {
     If(Box<Expr>, Box<Stmt>, Option<Box<Stmt>>),
     While(Box<Expr>, Box<Stmt>),
     Function(Function),
+    Return(Option<Box<Expr>>),
 }
 
 impl Display for Stmt {
@@ -142,21 +152,20 @@ impl Display for Stmt {
                 write!(f, "}}")
             }
             Self::Function(fun) => write!(f, "{}", fun),
+            Self::Return(Some(expr)) => write!(f, "return {}", expr),
+            Self::Return(None) => write!(f, "return"),
         }
     }
 }
 
 impl Stmt {
-    pub fn eval(&self, env: &mut RuntimeEnv) -> Result<(), String> {
+    pub fn eval(&self, env: &mut RuntimeEnv) -> InterpreterResult {
         match self {
-            Stmt::Expression(expr) => {
-                expr.eval(env)?;
-                Ok(())
-            }
+            Stmt::Expression(expr) => expr.eval(env),
             Stmt::Print(expr) => {
                 let value = expr.eval(env)?;
                 println!("{}", value);
-                Ok(())
+                Ok(value)
             }
             Stmt::Var(name, expr) => {
                 let value = match expr {
@@ -164,15 +173,22 @@ impl Stmt {
                     None => Literal::Nil,
                 };
                 env.set(name.lexeme.clone(), value);
-                Ok(())
+                Ok(Literal::Nil)
             }
             Stmt::Block(stmts) => {
                 env.add_scope();
+                let mut res: InterpreterResult = Ok(Literal::Nil);
                 for stmt in stmts.iter() {
-                    stmt.eval(env)?;
+                    match stmt.eval(env) {
+                        Ok(_) => (),
+                        err => {
+                            res = err;
+                            break;
+                        }
+                    }
                 }
                 env.remove_scope();
-                Ok(())
+                res
             }
             Stmt::If(condition, then_branch, else_branch) => {
                 let condition = condition.eval(env)?;
@@ -181,19 +197,26 @@ impl Stmt {
                 } else if let Some(else_branch) = else_branch {
                     else_branch.eval(env)?;
                 }
-                Ok(())
+                Ok(Literal::Nil)
             }
             Stmt::While(condition, body) => {
                 while condition.eval(env)?.is_truthy() {
                     body.eval(env)?;
                 }
-                Ok(())
+                Ok(Literal::Nil)
             }
             Self::Function(func @ Function::UserDefined(UserFunction(name, _, _))) => {
                 env.set(name.lexeme.clone(), Literal::Function(func.clone()));
-                Ok(())
+                Ok(Literal::Nil)
             }
-            Self::Function(Function::Native(_)) => Ok(()),
+            Self::Function(Function::Native(_)) => Ok(Literal::Nil),
+            Self::Return(ret) => match ret {
+                Some(expr) => {
+                    let ret = expr.eval(env)?;
+                    Err(Right::Return(Some(ret)))
+                }
+                None => Ok(Literal::Nil),
+            },
         }
     }
 }
@@ -233,7 +256,7 @@ impl Display for Expr {
 }
 
 impl Expr {
-    pub fn eval(&self, env: &mut RuntimeEnv) -> Result<Literal, String> {
+    pub fn eval(&self, env: &mut RuntimeEnv) -> InterpreterResult {
         match self {
             Expr::Binary(left, op, right) => {
                 let left = left.eval(env)?;
@@ -245,51 +268,58 @@ impl Expr {
                         (Literal::String(l), Literal::String(r)) => {
                             Ok(Literal::String(format!("{}{}", l, r)))
                         }
-                        (l, r) => Err(format!("could not add {l} and {r}")),
+                        (l, r) => error(format!("could not add {l} and {r}")),
                     },
                     TokenType::Minus => match (left, right) {
                         (Literal::Number(l), Literal::Number(r)) => Ok(Literal::Number(l - r)),
-                        (l, r) => Err(format!("could not subtract {l} and {r}")),
+                        (l, r) => error(format!("could not subtract {l} and {r}")),
                     },
                     TokenType::Star => match (left, right) {
                         (Literal::Number(l), Literal::Number(r)) => Ok(Literal::Number(l * r)),
-                        (l, r) => Err(format!("could not multiply {l} and {r}")),
+                        (l, r) => error(format!("could not multiply {l} and {r}")),
                     },
                     TokenType::Slash => match (left, right) {
                         (Literal::Number(l), Literal::Number(r)) => Ok(Literal::Number(l / r)),
-                        (l, r) => Err(format!("could not divide {l} and {r}")),
+                        (l, r) => error(format!("could not divide {l} and {r}")),
                     },
                     TokenType::Less => match (left, right) {
                         (Literal::Number(l), Literal::Number(r)) => Ok(Literal::Boolean(l < r)),
-                        (l, r) => Err(format!("could not compare {l} and {r}")),
+                        (l, r) => error(format!("could not compare {l} and {r}")),
                     },
                     TokenType::LessEqual => match (left, right) {
                         (Literal::Number(l), Literal::Number(r)) => Ok(Literal::Boolean(l <= r)),
-                        (l, r) => Err(format!("could not compare {l} and {r}")),
+                        (l, r) => error(format!("could not compare {l} and {r}")),
                     },
                     TokenType::Greater => match (left, right) {
                         (Literal::Number(l), Literal::Number(r)) => Ok(Literal::Boolean(l > r)),
-                        (l, r) => Err(format!("could not compare {l} and {r}")),
+                        (l, r) => error(format!("could not compare {l} and {r}")),
                     },
                     TokenType::GreaterEqual => match (left, right) {
                         (Literal::Number(l), Literal::Number(r)) => Ok(Literal::Boolean(l >= r)),
-                        (l, r) => Err(format!("could not compare {l} and {r}")),
+                        (l, r) => error(format!("could not compare {l} and {r}")),
                     },
                     TokenType::BangEqual => match (left, right) {
                         (Literal::Number(l), Literal::Number(r)) => Ok(Literal::Boolean(l != r)),
                         (Literal::String(l), Literal::String(r)) => Ok(Literal::Boolean(l != r)),
                         (Literal::Boolean(l), Literal::Boolean(r)) => Ok(Literal::Boolean(l != r)),
                         (Literal::Nil, Literal::Nil) => Ok(Literal::Boolean(false)),
-                        (l, r) => Err(format!("could not compare {l} and {r}")),
+                        (l, r) => error(format!("could not compare {l} and {r}")),
                     },
-                    _ => Err(format!("unsupported operator: {op}")),
+                    TokenType::EqualEqual => match (left, right) {
+                        (Literal::Number(l), Literal::Number(r)) => Ok(Literal::Boolean(l == r)),
+                        (Literal::String(l), Literal::String(r)) => Ok(Literal::Boolean(l == r)),
+                        (Literal::Boolean(l), Literal::Boolean(r)) => Ok(Literal::Boolean(l == r)),
+                        (Literal::Nil, Literal::Nil) => Ok(Literal::Boolean(false)),
+                        (l, r) => error(format!("could not compare {l} and {r}")),
+                    },
+                    _ => error(format!("unsupported operator: {op}")),
                 }
             }
             Expr::Unary(op, right) => match right.eval(env) {
                 Ok(literal) => match op.kind {
                     TokenType::Minus => match literal {
                         Literal::Number(n) => Ok(Literal::Number(-n)),
-                        l => Err(format!("could not negate {l}")),
+                        l => error(format!("could not negate {l}")),
                     },
                     TokenType::Bang => match literal {
                         Literal::Number(0.0) => Ok(Literal::Boolean(true)),
@@ -299,9 +329,9 @@ impl Expr {
                         Literal::Boolean(true) => Ok(Literal::Boolean(false)),
                         Literal::Boolean(false) => Ok(Literal::Boolean(true)),
                         Literal::Nil => Ok(Literal::Boolean(true)),
-                        l => Err(format!("could not invert {l}")),
+                        l => error(format!("could not invert {l}")),
                     },
-                    _ => Err(format!("unsupported operator: {op}")),
+                    _ => error(format!("unsupported operator: {op}")),
                 },
                 Err(e) => Err(e),
             },
@@ -310,7 +340,9 @@ impl Expr {
             Expr::Var(v) => Ok(env.get(&v.lexeme).clone()),
             Expr::Assign(name, value) => {
                 let value = value.eval(env)?;
-                env.assign(name.lexeme.clone(), value.clone())?;
+                if let Err(err) = env.assign(name.lexeme.clone(), value.clone()) {
+                    return error(format!("could not assign {name}: {err}"));
+                }
                 Ok(value)
             }
             Expr::Logical(left, operator, right) => {
@@ -326,9 +358,13 @@ impl Expr {
             }
             Expr::Call(callee, args) => {
                 let callee = callee.eval(env)?;
-                let args: Result<Vec<Literal>, String> =
+                let args: Result<Vec<Literal>, Right> =
                     args.iter().map(|arg| arg.eval(env)).collect();
-                callee.call(env, args?)
+                match callee.call(env, args?) {
+                    Ok(value) => Ok(value),
+                    Err(Right::Return(value)) => Ok(value.unwrap_or(Literal::Nil)),
+                    err => err,
+                }
             }
         }
     }

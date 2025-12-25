@@ -122,6 +122,7 @@ impl Parser {
         match tokens.peek() {
             Some(token) => match token.kind {
                 TokenType::Print => Parser::parse_print_statement(tokens),
+                TokenType::Return => Parser::parse_return_statement(tokens),
                 TokenType::While => Parser::parse_while_statement(tokens),
                 TokenType::For => Parser::parse_for_statement(tokens),
                 TokenType::If => Parser::parse_if_statement(tokens),
@@ -247,6 +248,29 @@ impl Parser {
             }
         }
         Err("Unexpected end of input".to_string())
+    }
+
+    fn parse_return_statement(
+        tokens: &mut Peekable<impl Iterator<Item = Token>>,
+    ) -> Result<Stmt, String> {
+        Parser::consume_token(tokens, TokenType::Return)?;
+
+        if let Some(Token {
+            kind: TokenType::Semicolon,
+            ..
+        }) = tokens.peek()
+        {
+            Parser::consume_token(tokens, TokenType::Semicolon)?;
+            return Ok(Stmt::Return(None));
+        }
+
+        match Parser::parse_expression(tokens) {
+            Ok(expr) => {
+                Parser::consume_token(tokens, TokenType::Semicolon)?;
+                return Ok(Stmt::Return(Some(Box::new(expr))));
+            }
+            Err(e) => Err(e),
+        }
     }
 
     fn parse_print_statement(

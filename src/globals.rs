@@ -3,7 +3,10 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use crate::{interpreter::Literal, runtime_env::RuntimeEnv};
+use crate::{
+    interpreter::{InterpreterResult, Literal},
+    runtime_env::RuntimeEnv,
+};
 
 #[derive(Debug, PartialEq, Clone)]
 pub enum NativeFunction {
@@ -17,7 +20,7 @@ impl Display for NativeFunction {
 }
 
 impl NativeFunction {
-    pub fn call(&self, env: &mut RuntimeEnv, args: Vec<Literal>) -> Result<Literal, String> {
+    pub fn call(&self, env: &mut RuntimeEnv, args: Vec<Literal>) -> InterpreterResult {
         match self {
             NativeFunction::Clock => {
                 let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
