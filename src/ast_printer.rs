@@ -1,9 +1,61 @@
 use std::fmt::Display;
 
 use crate::{
+    globals::NativeFunction,
     lexer::{Token, TokenType},
     runtime_env::RuntimeEnv,
 };
+
+#[derive(Debug, PartialEq, Clone)]
+pub struct UserFunction(pub Token, pub Vec<Token>, pub Box<Stmt>);
+
+impl Display for UserFunction {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{}", self.0.lexeme)
+    }
+}
+
+impl UserFunction {
+    pub fn call(&self, env: &mut RuntimeEnv, args: Vec<Literal>) -> Result<Literal, String> {
+        if args.len() != self.1.len() {
+            return Err(format!(
+                "expected {} arguments but got {}",
+                self.1.len(),
+                args.len()
+            ));
+        }
+        let mut local_env = env.fork();
+        for (param, arg) in self.1.iter().zip(args) {
+            local_env.set(param.lexeme.clone(), arg.clone());
+        }
+        self.2.eval(&mut local_env)?;
+        Ok(Literal::Nil)
+    }
+}
+
+#[derive(Debug, PartialEq, Clone)]
+pub enum Function {
+    Native(NativeFunction),
+    UserDefined(UserFunction),
+}
+
+impl Display for Function {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Function::Native(func) => write!(f, "<native fn {}>", func),
+            Function::UserDefined(func) => write!(f, "<user fn {}>", func),
+        }
+    }
+}
+
+impl Function {
+    pub fn call(&self, env: &mut RuntimeEnv, args: Vec<Literal>) -> Result<Literal, String> {
+        match self {
+            Function::Native(func) => func.call(env, args),
+            Function::UserDefined(func) => func.call(env, args),
+        }
+    }
+}
 
 #[derive(Debug, PartialEq, Clone)]
 pub enum Literal {
@@ -11,6 +63,7 @@ pub enum Literal {
     String(String),
     Boolean(bool),
     Nil,
+    Function(Function),
 }
 
 impl Display for Literal {
@@ -20,6 +73,7 @@ impl Display for Literal {
             Literal::String(s) => write!(f, "\"{}\"", s),
             Literal::Boolean(b) => write!(f, "{}", b),
             Literal::Nil => write!(f, "nil"),
+            Literal::Function(fun) => write!(f, "{}", fun),
         }
     }
 }
@@ -31,11 +85,18 @@ impl Literal {
             Literal::String(s) => !s.is_empty(),
             Literal::Boolean(b) => *b,
             Literal::Nil => false,
+            Literal::Function(_) => true,
+        }
+    }
+    pub fn call(&self, env: &mut RuntimeEnv, args: Vec<Literal>) -> Result<Literal, String> {
+        match self {
+            Literal::Function(f) => return f.call(env, args),
+            _ => Err("Cannot call non-function value".to_string()),
         }
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Clone)]
 pub enum Stmt {
     Expression(Box<Expr>),
     Print(Box<Expr>),
@@ -43,6 +104,7 @@ pub enum Stmt {
     Block(Vec<Stmt>),
     If(Box<Expr>, Box<Stmt>, Option<Box<Stmt>>),
     While(Box<Expr>, Box<Stmt>),
+    Function(Function),
 }
 
 impl Display for Stmt {
@@ -79,6 +141,7 @@ impl Display for Stmt {
                 write!(f, "    {}", body)?;
                 write!(f, "}}")
             }
+            Self::Function(fun) => write!(f, "{}", fun),
         }
     }
 }
@@ -126,6 +189,11 @@ impl Stmt {
                 }
                 Ok(())
             }
+            Self::Function(func @ Function::UserDefined(UserFunction(name, _, _))) => {
+                env.set(name.lexeme.clone(), Literal::Function(func.clone()));
+                Ok(())
+            }
+            Self::Function(Function::Native(_)) => Ok(()),
         }
     }
 }
@@ -139,6 +207,7 @@ pub enum Expr {
     Var(Token),
     Assign(Token, Box<Expr>),
     Logical(Box<Expr>, Token, Box<Expr>),
+    Call(Box<Expr>, Vec<Box<Expr>>),
 }
 
 impl Display for Expr {
@@ -151,6 +220,14 @@ impl Display for Expr {
             Expr::Var(name) => write!(f, "{}", name.lexeme),
             Expr::Assign(name, value) => write!(f, "{} = {}", name.lexeme, value),
             Expr::Logical(left, op, right) => write!(f, "({} {} {})", op.lexeme, left, right),
+            Expr::Call(callee, args) => {
+                let args_str = args
+                    .iter()
+                    .map(|arg| arg.to_string())
+                    .collect::<Vec<String>>()
+                    .join(", ");
+                write!(f, "{}({})", callee, args_str)
+            }
         }
     }
 }
@@ -222,6 +299,7 @@ impl Expr {
                         Literal::Boolean(true) => Ok(Literal::Boolean(false)),
                         Literal::Boolean(false) => Ok(Literal::Boolean(true)),
                         Literal::Nil => Ok(Literal::Boolean(true)),
+                        l => Err(format!("could not invert {l}")),
                     },
                     _ => Err(format!("unsupported operator: {op}")),
                 },
@@ -245,6 +323,12 @@ impl Expr {
                     return Ok(left);
                 }
                 right.eval(env)
+            }
+            Expr::Call(callee, args) => {
+                let callee = callee.eval(env)?;
+                let args: Result<Vec<Literal>, String> =
+                    args.iter().map(|arg| arg.eval(env)).collect();
+                callee.call(env, args?)
             }
         }
     }

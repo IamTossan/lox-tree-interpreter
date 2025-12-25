@@ -1,16 +1,29 @@
 use std::collections::HashMap;
 
-use crate::ast_printer::Literal;
+use crate::{
+    ast_printer::{Function, Literal},
+    globals::NativeFunction,
+};
 
+#[derive(Clone)]
 pub struct RuntimeEnv {
     env: Vec<HashMap<String, Literal>>,
 }
 
 impl RuntimeEnv {
     pub fn new() -> Self {
+        let mut globals = HashMap::new();
+        globals.insert(
+            "clock".to_string(),
+            Literal::Function(Function::Native(NativeFunction::Clock)),
+        );
         Self {
-            env: vec![HashMap::new()],
+            env: vec![globals, HashMap::new()],
         }
+    }
+
+    pub fn fork(&self) -> Self {
+        self.clone()
     }
 
     pub fn add_scope(&mut self) {

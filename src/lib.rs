@@ -1,4 +1,5 @@
 mod ast_printer;
+mod globals;
 mod lexer;
 mod parser;
 mod runtime_env;

@@ -1,5 +1,5 @@
 use crate::{
-    ast_printer::{Expr, Literal, Stmt},
+    ast_printer::{Expr, Function, Literal, Stmt, UserFunction},
     lexer::{Token, TokenType},
 };
 use std::iter::Peekable;
@@ -41,27 +41,50 @@ impl Parser {
         match tokens.peek() {
             Some(token) => match token.kind {
                 TokenType::Var => Parser::parse_var_declaration(tokens),
+                TokenType::Fun => Parser::parse_function_declaration(tokens),
                 _ => Parser::parse_statement(tokens),
             },
             None => Err("Unexpected end of input".to_string()),
         }
     }
 
-    fn parse_semicolumn(tokens: &mut Peekable<impl Iterator<Item = Token>>) -> Result<(), String> {
-        match tokens.peek() {
-            Some(Token {
-                kind: TokenType::Semicolon,
-                ..
-            }) => {
-                tokens.next().unwrap();
-                Ok(())
+    fn parse_semicolumn(
+        tokens: &mut Peekable<impl Iterator<Item = Token>>,
+    ) -> Result<Token, String> {
+        Parser::consume_token(tokens, TokenType::Semicolon)
+    }
+
+    fn parse_function_declaration(
+        tokens: &mut Peekable<impl Iterator<Item = Token>>,
+    ) -> Result<Stmt, String> {
+        Parser::consume_token(tokens, TokenType::Fun)?;
+
+        let identifier = Parser::consume_token(tokens, TokenType::Identifier)?;
+
+        Parser::consume_token(tokens, TokenType::LeftParen)?;
+        let mut parameters = Vec::new();
+        while let Some(token) = tokens.peek() {
+            if token.kind == TokenType::RightParen {
+                Parser::consume_token(tokens, TokenType::RightParen)?;
+                break;
             }
-            Some(token) => Err(format!(
-                "Expected semicolon, found {} ({})",
-                token.kind, token.lexeme
-            )),
-            None => Err("Unexpected end of input".to_string()),
+            let param = Parser::consume_token(tokens, TokenType::Identifier)?;
+            parameters.push(param);
+            if let Some(Token {
+                kind: TokenType::Comma,
+                ..
+            }) = tokens.peek()
+            {
+                Parser::consume_token(tokens, TokenType::Comma)?;
+            }
         }
+
+        let body = Parser::parse_block_statement(tokens)?;
+        Ok(Stmt::Function(Function::UserDefined(UserFunction(
+            identifier,
+            parameters,
+            Box::new(body),
+        ))))
     }
 
     fn parse_var_declaration(
@@ -386,11 +409,50 @@ impl Parser {
                     let right = Parser::parse_unary(tokens)?;
                     Ok(Expr::Unary(operator, Box::new(right)))
                 }
-                _ => Parser::parse_primary(tokens),
+                _ => Parser::parse_call(tokens),
             },
             None => Err("Unexpected end of input".to_string()),
         }
     }
+
+    fn parse_call(tokens: &mut Peekable<impl Iterator<Item = Token>>) -> Result<Expr, String> {
+        let mut expr = Parser::parse_primary(tokens)?;
+
+        while let Some(token) = tokens.peek() {
+            match token.kind {
+                TokenType::LeftParen => {
+                    Parser::consume_token(tokens, TokenType::LeftParen)?;
+
+                    let mut args = Vec::new();
+                    while let Some(token) = tokens.peek() {
+                        match token.kind {
+                            TokenType::RightParen => {
+                                Parser::consume_token(tokens, TokenType::RightParen)?;
+                                break;
+                            }
+                            _ => {
+                                if args.len() >= 255 {
+                                    return Err("Too many arguments".to_string());
+                                }
+                                args.push(Box::new(Parser::parse_expression(tokens)?));
+                                if let Some(Token {
+                                    kind: TokenType::Comma,
+                                    ..
+                                }) = tokens.peek()
+                                {
+                                    Parser::consume_token(tokens, TokenType::Comma)?;
+                                }
+                            }
+                        }
+                    }
+                    expr = Expr::Call(Box::new(expr), args);
+                }
+                _ => break,
+            }
+        }
+        Ok(expr)
+    }
+
     fn parse_primary(tokens: &mut Peekable<impl Iterator<Item = Token>>) -> Result<Expr, String> {
         match tokens.next() {
             Some(token) => match token.kind {
