@@ -1,5 +1,5 @@
 use crate::{
-    interpreter::{Expr, Function, Literal, Stmt, UserFunction},
+    interpreter::{Expr, Function, Literal, Stmt, UserFunctionParsed},
     lexer::{Token, TokenType},
 };
 use std::iter::Peekable;
@@ -80,11 +80,13 @@ impl Parser {
         }
 
         let body = Parser::parse_block_statement(tokens)?;
-        Ok(Stmt::Function(Function::UserDefined(UserFunction(
-            identifier,
-            parameters,
-            Box::new(body),
-        ))))
+        Ok(Stmt::Function(Function::UserDefinedParsed(
+            UserFunctionParsed {
+                name: identifier,
+                params: parameters,
+                body: Box::new(body),
+            },
+        )))
     }
 
     fn parse_var_declaration(

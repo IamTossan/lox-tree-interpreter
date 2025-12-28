@@ -20,7 +20,7 @@ impl Display for NativeFunction {
 }
 
 impl NativeFunction {
-    pub fn call(&self, env: &mut RuntimeEnv, args: Vec<Literal>) -> InterpreterResult {
+    pub fn call(&self, args: Vec<Literal>) -> InterpreterResult {
         match self {
             NativeFunction::Clock => {
                 let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();

@@ -6,14 +6,18 @@ mod runtime_env;
 
 use lexer::Lexer;
 use parser::Parser;
-use std::io::{self, Write};
+use std::{
+    cell::RefCell,
+    io::{self, Write},
+    rc::Rc,
+};
 
 use crate::{interpreter::Right, runtime_env::RuntimeEnv};
 
 pub fn run_file(path: &str) -> Result<(), Box<dyn std::error::Error>> {
     let f = std::fs::read_to_string(path)?;
-    let mut env = RuntimeEnv::new();
-    run(&f, &mut env)?;
+    let env = Rc::new(RefCell::new(RuntimeEnv::new()));
+    run(&f, env)?;
     Ok(())
 }
 
@@ -24,10 +28,10 @@ pub fn run_repl() -> Result<(), Box<dyn std::error::Error>> {
 
     print!("> ");
     stdout.flush()?;
-    let mut env = RuntimeEnv::new();
+    let env = Rc::new(RefCell::new(RuntimeEnv::new()));
 
     while stdin.read_line(&mut buf)? > 0 {
-        let _ = run(&buf, &mut env)?;
+        let _ = run(&buf, Rc::clone(&env))?;
         buf.clear();
 
         print!("> ");
@@ -38,7 +42,7 @@ pub fn run_repl() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn run(input: &str, env: &mut RuntimeEnv) -> Result<(), Box<dyn std::error::Error>> {
+fn run(input: &str, env: Rc<RefCell<RuntimeEnv>>) -> Result<(), Box<dyn std::error::Error>> {
     let (tokens, errors): (Vec<_>, Vec<_>) = Lexer::new(input).partition(|x| x.is_ok());
     println!("tokens: {:#?}", tokens);
     if !errors.is_empty() {
@@ -51,7 +55,7 @@ fn run(input: &str, env: &mut RuntimeEnv) -> Result<(), Box<dyn std::error::Erro
             println!("ast: {:#?}", ast);
             for t in ast.iter() {
                 println!("{}", t);
-                let res = t.eval(env);
+                let res = t.eval(Rc::clone(&env));
                 if let Err(Right::Error(err)) = res {
                     eprintln!("{err:?}");
                 }

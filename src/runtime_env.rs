@@ -1,13 +1,14 @@
-use std::collections::HashMap;
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use crate::{
     globals::NativeFunction,
     interpreter::{Function, Literal},
 };
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct RuntimeEnv {
-    env: Vec<HashMap<String, Literal>>,
+    env: HashMap<String, Literal>,
+    parent: Option<Rc<RefCell<RuntimeEnv>>>,
 }
 
 impl RuntimeEnv {
@@ -18,42 +19,63 @@ impl RuntimeEnv {
             Literal::Function(Function::Native(NativeFunction::Clock)),
         );
         Self {
-            env: vec![globals, HashMap::new()],
+            env: globals,
+            parent: None,
         }
     }
 
-    pub fn fork(&self) -> Self {
-        self.clone()
-    }
-
-    pub fn add_scope(&mut self) {
-        self.env.push(HashMap::new());
-    }
-
-    pub fn remove_scope(&mut self) {
-        self.env.pop();
-    }
-
-    pub fn get(&self, name: &str) -> &Literal {
-        for scope in self.env.iter().rev() {
-            if let Some(lit) = scope.get(name) {
-                return lit;
-            }
+    pub fn add_scope(parent: Rc<RefCell<RuntimeEnv>>) -> Self {
+        Self {
+            env: HashMap::new(),
+            parent: Some(parent),
         }
-        &Literal::Nil
+    }
+
+    pub fn get(&self, name: &str) -> Option<(Literal, usize)> {
+        self.get_with_depth(name, 0)
+    }
+
+    fn get_with_depth(&self, name: &str, depth: usize) -> Option<(Literal, usize)> {
+        if let Some(lit) = self.env.get(name) {
+            return Some((lit.to_owned(), depth));
+        }
+
+        if let Some(parent) = &self.parent {
+            parent.borrow().get_with_depth(name, depth + 1)
+        } else {
+            None
+        }
     }
 
     pub fn set(&mut self, name: String, value: Literal) {
-        self.env.last_mut().unwrap().insert(name, value);
+        self.env.insert(name, value);
     }
 
-    pub fn assign(&mut self, name: String, value: Literal) -> Result<(), String> {
-        for scope in self.env.iter_mut().rev() {
-            if let Some(v) = scope.get_mut(&name) {
+    pub fn assign(&mut self, name: &str, value: Literal) -> Result<(), String> {
+        if let Some((_, depth)) = self.get(name) {
+            return Ok(self.assign_with_depth(depth, name, value)?);
+        }
+
+        Err(format!("Undefined variable '{}'.", name))
+    }
+
+    fn assign_with_depth(
+        &mut self,
+        depth: usize,
+        name: &str,
+        value: Literal,
+    ) -> Result<(), String> {
+        if depth == 0 {
+            if let Some(v) = self.env.get_mut(name) {
                 *v = value;
                 return Ok(());
             }
+        } else if let Some(parent) = &self.parent {
+            return parent
+                .borrow_mut()
+                .assign_with_depth(depth - 1, name, value);
         }
+
         Err(format!("Undefined variable '{}'.", name))
     }
 }

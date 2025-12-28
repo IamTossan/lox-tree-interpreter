@@ -1,4 +1,4 @@
-use std::fmt::Display;
+use std::{cell::RefCell, fmt::Display, rc::Rc};
 
 use crate::{
     globals::NativeFunction,
@@ -15,37 +15,71 @@ fn error(msg: String) -> InterpreterResult {
 }
 pub type InterpreterResult = Result<Literal, Right>;
 
-#[derive(Debug, PartialEq, Clone)]
-pub struct UserFunction(pub Token, pub Vec<Token>, pub Box<Stmt>);
+#[derive(Debug, Clone)]
+pub struct UserFunction {
+    pub name: Token,
+    pub params: Vec<Token>,
+    pub body: Box<Stmt>,
+    env: Rc<RefCell<RuntimeEnv>>,
+}
+#[derive(Debug, Clone)]
+pub struct UserFunctionParsed {
+    pub name: Token,
+    pub params: Vec<Token>,
+    pub body: Box<Stmt>,
+}
 
 impl Display for UserFunction {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "{}", self.0.lexeme)
+        write!(f, "{}", self.name.lexeme)
+    }
+}
+impl Display for UserFunctionParsed {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{}", self.name.lexeme)
     }
 }
 
 impl UserFunction {
-    pub fn call(&self, env: &mut RuntimeEnv, args: Vec<Literal>) -> InterpreterResult {
-        if args.len() != self.1.len() {
+    pub fn call(&self, args: Vec<Literal>) -> InterpreterResult {
+        if args.len() != self.params.len() {
             return error(format!(
                 "expected {} arguments but got {}",
-                self.1.len(),
+                self.params.len(),
                 args.len()
             ));
         }
-        let mut local_env = env.fork();
-        for (param, arg) in self.1.iter().zip(args) {
-            local_env.set(param.lexeme.clone(), arg.clone());
+        let local_env = Rc::new(RefCell::new(RuntimeEnv::add_scope(Rc::clone(&self.env))));
+        for (param, arg) in self.params.iter().zip(args) {
+            local_env
+                .borrow_mut()
+                .set(param.lexeme.clone(), arg.clone());
         }
-        self.2.eval(&mut local_env)?;
-        Ok(Literal::Nil)
+        Ok(self.body.eval(Rc::clone(&local_env))?)
     }
 }
 
-#[derive(Debug, PartialEq, Clone)]
+impl UserFunctionParsed {
+    pub fn init(&self, env: Rc<RefCell<RuntimeEnv>>) -> UserFunction {
+        UserFunction {
+            name: self.name.clone(),
+            params: self.params.clone(),
+            body: self.body.clone(),
+            env,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub enum Function {
     Native(NativeFunction),
     UserDefined(UserFunction),
+    UserDefinedParsed(UserFunctionParsed),
+}
+impl PartialEq for Function {
+    fn eq(&self, _other: &Self) -> bool {
+        false
+    }
 }
 
 impl Display for Function {
@@ -53,15 +87,17 @@ impl Display for Function {
         match self {
             Function::Native(func) => write!(f, "<native fn {}>", func),
             Function::UserDefined(func) => write!(f, "<user fn {}>", func),
+            Function::UserDefinedParsed(func) => write!(f, "<user fn parsed {}>", func),
         }
     }
 }
 
 impl Function {
-    pub fn call(&self, env: &mut RuntimeEnv, args: Vec<Literal>) -> InterpreterResult {
+    pub fn call(&self, args: Vec<Literal>) -> InterpreterResult {
         match self {
-            Function::Native(func) => func.call(env, args),
-            Function::UserDefined(func) => func.call(env, args),
+            Function::Native(func) => func.call(args),
+            Function::UserDefined(func) => func.call(args),
+            Function::UserDefinedParsed(_) => unreachable!(),
         }
     }
 }
@@ -97,9 +133,9 @@ impl Literal {
             Literal::Function(_) => true,
         }
     }
-    pub fn call(&self, env: &mut RuntimeEnv, args: Vec<Literal>) -> InterpreterResult {
+    pub fn call(&self, args: Vec<Literal>) -> InterpreterResult {
         match self {
-            Literal::Function(f) => return f.call(env, args),
+            Literal::Function(f) => return f.call(args),
             _ => error("Cannot call non-function value".to_string()),
         }
     }
@@ -159,27 +195,27 @@ impl Display for Stmt {
 }
 
 impl Stmt {
-    pub fn eval(&self, env: &mut RuntimeEnv) -> InterpreterResult {
+    pub fn eval(&self, env: Rc<RefCell<RuntimeEnv>>) -> InterpreterResult {
         match self {
             Stmt::Expression(expr) => expr.eval(env),
             Stmt::Print(expr) => {
                 let value = expr.eval(env)?;
                 println!("{}", value);
-                Ok(value)
+                Ok(Literal::Nil)
             }
             Stmt::Var(name, expr) => {
                 let value = match expr {
-                    Some(expr) => expr.eval(env)?,
+                    Some(expr) => expr.eval(Rc::clone(&env))?,
                     None => Literal::Nil,
                 };
-                env.set(name.lexeme.clone(), value);
+                env.borrow_mut().set(name.lexeme.clone(), value);
                 Ok(Literal::Nil)
             }
             Stmt::Block(stmts) => {
-                env.add_scope();
+                let env = Rc::new(RefCell::new(RuntimeEnv::add_scope(env)));
                 let mut res: InterpreterResult = Ok(Literal::Nil);
                 for stmt in stmts.iter() {
-                    match stmt.eval(env) {
+                    match stmt.eval(Rc::clone(&env)) {
                         Ok(_) => (),
                         err => {
                             res = err;
@@ -187,11 +223,10 @@ impl Stmt {
                         }
                     }
                 }
-                env.remove_scope();
                 res
             }
             Stmt::If(condition, then_branch, else_branch) => {
-                let condition = condition.eval(env)?;
+                let condition = condition.eval(Rc::clone(&env))?;
                 if condition.is_truthy() {
                     then_branch.eval(env)?;
                 } else if let Some(else_branch) = else_branch {
@@ -200,13 +235,19 @@ impl Stmt {
                 Ok(Literal::Nil)
             }
             Stmt::While(condition, body) => {
-                while condition.eval(env)?.is_truthy() {
-                    body.eval(env)?;
+                while condition.eval(Rc::clone(&env))?.is_truthy() {
+                    body.eval(Rc::clone(&env))?;
                 }
                 Ok(Literal::Nil)
             }
-            Self::Function(func @ Function::UserDefined(UserFunction(name, _, _))) => {
-                env.set(name.lexeme.clone(), Literal::Function(func.clone()));
+            Self::Function(Function::UserDefined(_)) => {
+                unreachable!()
+            }
+            Self::Function(Function::UserDefinedParsed(func @ UserFunctionParsed { name, .. })) => {
+                env.borrow_mut().set(
+                    name.lexeme.clone(),
+                    Literal::Function(Function::UserDefined(func.init(Rc::clone(&env)))),
+                );
                 Ok(Literal::Nil)
             }
             Self::Function(Function::Native(_)) => Ok(Literal::Nil),
@@ -256,11 +297,11 @@ impl Display for Expr {
 }
 
 impl Expr {
-    pub fn eval(&self, env: &mut RuntimeEnv) -> InterpreterResult {
+    pub fn eval(&self, env: Rc<RefCell<RuntimeEnv>>) -> InterpreterResult {
         match self {
             Expr::Binary(left, op, right) => {
-                let left = left.eval(env)?;
-                let right = right.eval(env)?;
+                let left = left.eval(Rc::clone(&env))?;
+                let right = right.eval(Rc::clone(&env))?;
 
                 match op.kind {
                     TokenType::Plus => match (left, right) {
@@ -337,16 +378,22 @@ impl Expr {
             },
             Expr::Grouping(expr) => expr.eval(env),
             Expr::Literal(l) => Ok(l.clone()),
-            Expr::Var(v) => Ok(env.get(&v.lexeme).clone()),
+            Expr::Var(v) => {
+                let val = env.borrow().get(&v.lexeme);
+                match val {
+                    Some((val, _depth)) => Ok(val),
+                    None => error(format!("undefined variable: {v}")),
+                }
+            }
             Expr::Assign(name, value) => {
-                let value = value.eval(env)?;
-                if let Err(err) = env.assign(name.lexeme.clone(), value.clone()) {
+                let val = value.eval(Rc::clone(&env))?;
+                if let Err(err) = env.borrow_mut().assign(&name.lexeme, val.clone()) {
                     return error(format!("could not assign {name}: {err}"));
                 }
-                Ok(value)
+                Ok(val)
             }
             Expr::Logical(left, operator, right) => {
-                let left = left.eval(env)?;
+                let left = left.eval(Rc::clone(&env))?;
 
                 if left.is_truthy() && operator.kind == TokenType::Or {
                     return Ok(left);
@@ -357,12 +404,15 @@ impl Expr {
                 right.eval(env)
             }
             Expr::Call(callee, args) => {
-                let callee = callee.eval(env)?;
+                let callee = callee.eval(Rc::clone(&env))?;
+
                 let args: Result<Vec<Literal>, Right> =
-                    args.iter().map(|arg| arg.eval(env)).collect();
-                match callee.call(env, args?) {
+                    args.iter().map(|arg| arg.eval(Rc::clone(&env))).collect();
+
+                match callee.call(args?) {
                     Ok(value) => Ok(value),
-                    Err(Right::Return(value)) => Ok(value.unwrap_or(Literal::Nil)),
+                    Err(Right::Return(Some(value))) => Ok(value),
+                    Err(Right::Return(_)) => Ok(Literal::Nil),
                     err => err,
                 }
             }
