@@ -1,0 +1,88 @@
+use std::collections::HashMap;
+
+use crate::{interpreter::UserFunctionParsed, lexer::Token};
+
+pub struct Scopes {
+    scopes: Vec<HashMap<String, bool>>,
+    function_scopes: Vec<FunctionType>,
+}
+
+enum FunctionType {
+    Function,
+}
+
+impl Scopes {
+    pub fn new() -> Self {
+        Self {
+            scopes: vec![HashMap::new()],
+            function_scopes: vec![],
+        }
+    }
+
+    pub fn add_scope(&mut self) {
+        self.scopes.push(HashMap::new());
+    }
+
+    pub fn remove_scope(&mut self) {
+        self.scopes.pop();
+    }
+
+    pub fn declare(&mut self, name: &str) -> Result<(), String> {
+        let current_scope = self.scopes.last_mut().unwrap();
+        if current_scope.contains_key(name) {
+            Err(format!("Variable '{}' is already declared", name))
+        } else {
+            current_scope.insert(name.to_string(), false);
+            Ok(())
+        }
+    }
+
+    pub fn define(&mut self, name: &str) {
+        let current_scope = self.scopes.last_mut().unwrap();
+        current_scope.insert(name.to_string(), true);
+    }
+
+    pub fn has_uninitialized(&self, name: &str) -> bool {
+        match self.scopes.last().unwrap().get_key_value(name) {
+            Some((_, &false)) => true,
+            _ => false,
+        }
+    }
+
+    pub fn resolve_local(&self, name: &mut Token) -> Result<(), String> {
+        self.resolve_local_with_depth(0, name)
+    }
+
+    fn resolve_local_with_depth(&self, depth: usize, name: &mut Token) -> Result<(), String> {
+        if let Some(_) = self.scopes[self.scopes.len() - 1 - depth].get(&name.lexeme) {
+            name.distance = Some(depth);
+            Ok(())
+        } else if depth >= self.scopes.len() - 1 {
+            Ok(())
+        } else {
+            self.resolve_local_with_depth(depth + 1, name)
+        }
+    }
+
+    pub fn resolve_function(&mut self, func: &mut UserFunctionParsed) -> Result<(), String> {
+        self.function_scopes.push(FunctionType::Function);
+        self.add_scope();
+        for param in func.params.iter() {
+            self.declare(&param.lexeme)?;
+            self.define(&param.lexeme);
+        }
+        func.body.resolve(self)?;
+        self.remove_scope();
+        Ok(())
+    }
+
+    pub fn resolve_return(&mut self) -> Result<(), String> {
+        match self.function_scopes.last() {
+            Some(FunctionType::Function) => {
+                self.function_scopes.pop();
+                Ok(())
+            }
+            _ => Err("Cannot return from non-function scope".to_string()),
+        }
+    }
+}

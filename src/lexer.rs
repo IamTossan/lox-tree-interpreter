@@ -78,6 +78,7 @@ pub struct Token {
     pub lexeme: String,
     pub literal: Option<f64>,
     pub line: usize,
+    pub distance: Option<usize>,
 }
 
 impl Token {
@@ -87,6 +88,7 @@ impl Token {
             lexeme,
             literal: None,
             line,
+            distance: None,
         }
     }
     pub fn with_literal(mut self, literal: f64) -> Self {

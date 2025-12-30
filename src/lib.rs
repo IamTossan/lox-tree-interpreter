@@ -3,6 +3,7 @@ mod interpreter;
 mod lexer;
 mod parser;
 mod runtime_env;
+mod scopes;
 
 use lexer::Lexer;
 use parser::Parser;
@@ -12,7 +13,7 @@ use std::{
     rc::Rc,
 };
 
-use crate::{interpreter::Right, runtime_env::RuntimeEnv};
+use crate::{interpreter::Right, runtime_env::RuntimeEnv, scopes::Scopes};
 
 pub fn run_file(path: &str) -> Result<(), Box<dyn std::error::Error>> {
     let f = std::fs::read_to_string(path)?;
@@ -50,11 +51,13 @@ fn run(input: &str, env: Rc<RefCell<RuntimeEnv>>) -> Result<(), Box<dyn std::err
             eprintln!("{err:?}");
         }
     }
+
+    let mut scopes = Scopes::new();
     match Parser::parse(tokens.into_iter().map(|x| x.unwrap()).collect()) {
-        Ok(ast) => {
+        Ok(mut ast) => {
             println!("ast: {:#?}", ast);
-            for t in ast.iter() {
-                println!("{}", t);
+            for t in ast.iter_mut() {
+                t.resolve(&mut scopes)?;
                 let res = t.eval(Rc::clone(&env));
                 if let Err(Right::Error(err)) = res {
                     eprintln!("{err:?}");

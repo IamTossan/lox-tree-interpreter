@@ -4,6 +4,7 @@ use crate::{
     globals::NativeFunction,
     lexer::{Token, TokenType},
     runtime_env::RuntimeEnv,
+    scopes::Scopes,
 };
 
 pub enum Right {
@@ -262,6 +263,101 @@ impl Stmt {
     }
 }
 
+impl Expr {
+    pub fn resolve(&mut self, scopes: &Scopes) -> Result<(), String> {
+        match self {
+            Expr::Var(v) => {
+                if scopes.has_uninitialized(&v.lexeme) {
+                    Err(format!(
+                        "Cannot read local variable '{}' in its own initializer",
+                        v.lexeme
+                    ))
+                } else {
+                    scopes.resolve_local(v)?;
+                    Ok(())
+                }
+            }
+            Expr::Assign(name, value) => {
+                value.resolve(scopes)?;
+                scopes.resolve_local(name)?;
+                Ok(())
+            }
+            Expr::Binary(left, _, right) => {
+                left.resolve(scopes)?;
+                right.resolve(scopes)?;
+                Ok(())
+            }
+            Expr::Call(callee, params) => {
+                callee.resolve(scopes)?;
+                for param in params {
+                    param.resolve(scopes)?;
+                }
+                Ok(())
+            }
+            Expr::Grouping(expr) => expr.resolve(scopes),
+            Expr::Literal(_) => Ok(()),
+            Expr::Unary(_, expr) => expr.resolve(scopes),
+            Expr::Logical(left, _, right) => {
+                left.resolve(scopes)?;
+                right.resolve(scopes)?;
+                Ok(())
+            }
+        }
+    }
+}
+impl Stmt {
+    pub fn resolve(&mut self, scopes: &mut Scopes) -> Result<(), String> {
+        match self {
+            Stmt::Block(stmts) => {
+                scopes.add_scope();
+                for stmt in stmts {
+                    stmt.resolve(scopes)?;
+                }
+                scopes.remove_scope();
+                Ok(())
+            }
+            Self::Var(name, initializer) => {
+                scopes.declare(&name.lexeme)?;
+                if let Some(initializer) = initializer {
+                    initializer.resolve(scopes)?;
+                }
+                scopes.define(&name.lexeme);
+                Ok(())
+            }
+            Self::Function(Function::UserDefinedParsed(func @ UserFunctionParsed { .. })) => {
+                scopes.declare(&func.name.lexeme)?;
+                scopes.define(&func.name.lexeme);
+                scopes.resolve_function(func)?;
+                Ok(())
+            }
+            Self::Function(_) => Ok(()),
+            Self::Expression(expr) => Ok(expr.resolve(scopes)?),
+            Self::Print(expr) => Ok(expr.resolve(scopes)?),
+            Self::If(cond, then_branch, else_branch) => {
+                cond.resolve(scopes)?;
+                then_branch.resolve(scopes)?;
+                if let Some(else_branch) = else_branch {
+                    else_branch.resolve(scopes)?;
+                }
+                Ok(())
+            }
+            Self::Return(expr) => {
+                if let Some(expr) = expr {
+                    expr.resolve(scopes)?;
+                }
+                scopes.resolve_return()?;
+
+                Ok(())
+            }
+            Self::While(cond, body) => {
+                cond.resolve(scopes)?;
+                body.resolve(scopes)?;
+                Ok(())
+            }
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Clone)]
 pub enum Expr {
     Binary(Box<Expr>, Token, Box<Expr>),
@@ -379,9 +475,12 @@ impl Expr {
             Expr::Grouping(expr) => expr.eval(env),
             Expr::Literal(l) => Ok(l.clone()),
             Expr::Var(v) => {
-                let val = env.borrow().get(&v.lexeme);
+                let val = match v.distance {
+                    Some(d) => env.borrow().get_at(d, &v.lexeme),
+                    None => env.borrow().get(&v.lexeme).map(|(v, _)| v),
+                };
                 match val {
-                    Some((val, _depth)) => Ok(val),
+                    Some(val) => Ok(val),
                     None => error(format!("undefined variable: {v}")),
                 }
             }

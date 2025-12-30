@@ -35,7 +35,26 @@ impl RuntimeEnv {
         self.get_with_depth(name, 0)
     }
 
-    fn get_with_depth(&self, name: &str, depth: usize) -> Option<(Literal, usize)> {
+    pub fn get_at(&self, distance: usize, name: &str) -> Option<Literal> {
+        match distance {
+            0 => {
+                if let Some(lit) = self.env.get(name) {
+                    return Some(lit.to_owned());
+                } else {
+                    None
+                }
+            }
+            d => {
+                if let Some(parent) = &self.parent {
+                    parent.borrow().get_at(d - 1, name)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    pub fn get_with_depth(&self, name: &str, depth: usize) -> Option<(Literal, usize)> {
         if let Some(lit) = self.env.get(name) {
             return Some((lit.to_owned(), depth));
         }
