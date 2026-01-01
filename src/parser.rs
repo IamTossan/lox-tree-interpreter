@@ -1,5 +1,6 @@
 use crate::{
-    interpreter::{Expr, Function, Literal, Stmt, UserFunctionParsed},
+    function::{Function, UserFunction},
+    interpreter::{Expr, Literal, Stmt},
     lexer::{Token, TokenType},
 };
 use std::iter::Peekable;
@@ -41,7 +42,11 @@ impl Parser {
         match tokens.peek() {
             Some(token) => match token.kind {
                 TokenType::Var => Parser::parse_var_declaration(tokens),
-                TokenType::Fun => Parser::parse_function_declaration(tokens),
+                TokenType::Fun => {
+                    Parser::consume_token(tokens, TokenType::Fun)?;
+                    Parser::parse_function_declaration(tokens)
+                }
+                TokenType::Class => Parser::parse_class_declaration(tokens),
                 _ => Parser::parse_statement(tokens),
             },
             None => Err("Unexpected end of input".to_string()),
@@ -54,11 +59,30 @@ impl Parser {
         Parser::consume_token(tokens, TokenType::Semicolon)
     }
 
+    fn parse_class_declaration(
+        tokens: &mut Peekable<impl Iterator<Item = Token>>,
+    ) -> Result<Stmt, String> {
+        Parser::consume_token(tokens, TokenType::Class)?;
+
+        let identifier = Parser::consume_token(tokens, TokenType::Identifier)?;
+
+        Parser::consume_token(tokens, TokenType::LeftBrace)?;
+        let mut methods = Vec::new();
+        while let Some(token) = tokens.peek() {
+            if token.kind == TokenType::RightBrace {
+                Parser::consume_token(tokens, TokenType::RightBrace)?;
+                break;
+            }
+            let method = Parser::parse_function_declaration(tokens)?;
+            methods.push(method);
+        }
+
+        Ok(Stmt::Class(identifier, methods))
+    }
+
     fn parse_function_declaration(
         tokens: &mut Peekable<impl Iterator<Item = Token>>,
     ) -> Result<Stmt, String> {
-        Parser::consume_token(tokens, TokenType::Fun)?;
-
         let identifier = Parser::consume_token(tokens, TokenType::Identifier)?;
 
         Parser::consume_token(tokens, TokenType::LeftParen)?;
@@ -80,13 +104,11 @@ impl Parser {
         }
 
         let body = Parser::parse_block_statement(tokens)?;
-        Ok(Stmt::Function(Function::UserDefinedParsed(
-            UserFunctionParsed {
-                name: identifier,
-                params: parameters,
-                body: Box::new(body),
-            },
-        )))
+        let func = match identifier.lexeme.as_str() {
+            "init" => UserFunction::new_init(identifier, parameters, body),
+            _ => UserFunction::new(identifier, parameters, body),
+        };
+        Ok(Stmt::Function(Function::UserDefined(func)))
     }
 
     fn parse_var_declaration(
@@ -321,6 +343,10 @@ impl Parser {
                         Expr::Var(t) => {
                             expr = Expr::Assign(t, Box::new(value));
                         }
+                        Expr::Get(object, name) => {
+                            expr = Expr::Set(object, name, Box::new(value));
+                        }
+
                         _ => return Err(format!("Invalid assignment target: {}", expr)),
                     }
                 }
@@ -473,6 +499,11 @@ impl Parser {
                     }
                     expr = Expr::Call(Box::new(expr), args);
                 }
+                TokenType::Dot => {
+                    Parser::consume_token(tokens, TokenType::Dot)?;
+                    let name = Parser::consume_token(tokens, TokenType::Identifier)?;
+                    expr = Expr::Get(Box::new(expr), name);
+                }
                 _ => break,
             }
         }
@@ -487,6 +518,7 @@ impl Parser {
                 TokenType::True => Ok(Expr::Literal(Literal::Boolean(true))),
                 TokenType::False => Ok(Expr::Literal(Literal::Boolean(false))),
                 TokenType::Nil => Ok(Expr::Literal(Literal::Nil)),
+                TokenType::This => Ok(Expr::This(token)),
                 TokenType::Identifier => Ok(Expr::Var(token)),
                 TokenType::LeftParen => match Parser::parse_expression(tokens) {
                     Ok(expr) => match tokens.next() {

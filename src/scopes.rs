@@ -1,14 +1,26 @@
 use std::collections::HashMap;
 
-use crate::{interpreter::UserFunctionParsed, lexer::Token};
+use crate::{
+    function::UserFunction,
+    interpreter::Expr,
+    lexer::{Token, TokenType},
+};
 
 pub struct Scopes {
     scopes: Vec<HashMap<String, bool>>,
     function_scopes: Vec<FunctionType>,
+    class_scope: ClassType,
 }
 
-enum FunctionType {
+pub enum FunctionType {
     Function,
+    Method,
+    Init,
+}
+
+pub enum ClassType {
+    None,
+    Class,
 }
 
 impl Scopes {
@@ -16,6 +28,7 @@ impl Scopes {
         Self {
             scopes: vec![HashMap::new()],
             function_scopes: vec![],
+            class_scope: ClassType::None,
         }
     }
 
@@ -25,6 +38,14 @@ impl Scopes {
 
     pub fn remove_scope(&mut self) {
         self.scopes.pop();
+    }
+
+    pub fn add_class_scope(&mut self) {
+        self.class_scope = ClassType::Class;
+    }
+
+    pub fn remove_class_scope(&mut self) {
+        self.class_scope = ClassType::None;
     }
 
     pub fn declare(&mut self, name: &str) -> Result<(), String> {
@@ -64,8 +85,15 @@ impl Scopes {
         }
     }
 
-    pub fn resolve_function(&mut self, func: &mut UserFunctionParsed) -> Result<(), String> {
-        self.function_scopes.push(FunctionType::Function);
+    pub fn resolve_function(
+        &mut self,
+        func: &mut UserFunction,
+        kind: FunctionType,
+    ) -> Result<(), String> {
+        match func.is_init {
+            true => self.function_scopes.push(FunctionType::Init),
+            false => self.function_scopes.push(kind),
+        }
         self.add_scope();
         for param in func.params.iter() {
             self.declare(&param.lexeme)?;
@@ -76,13 +104,24 @@ impl Scopes {
         Ok(())
     }
 
-    pub fn resolve_return(&mut self) -> Result<(), String> {
+    pub fn resolve_return(&self, expr: &mut Option<Box<Expr>>) -> Result<(), String> {
         match self.function_scopes.last() {
-            Some(FunctionType::Function) => {
-                self.function_scopes.pop();
-                Ok(())
-            }
+            Some(FunctionType::Function) => Ok(()),
+            Some(FunctionType::Init) => match expr {
+                Some(v) => match **v {
+                    Expr::This(_) => Ok(()),
+                    _ => Err("Cannot return a value from initializer".to_string()),
+                },
+                _ => Ok(()),
+            },
             _ => Err("Cannot return from non-function scope".to_string()),
+        }
+    }
+
+    pub fn resolve_self(&self) -> Result<(), String> {
+        match self.class_scope {
+            ClassType::None => Err("Cannot use 'this' outside of a class".to_string()),
+            _ => Ok(()),
         }
     }
 }

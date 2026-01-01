@@ -1,107 +1,23 @@
-use std::{cell::RefCell, fmt::Display, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, fmt::Display, rc::Rc};
 
 use crate::{
-    globals::NativeFunction,
+    class::{Class, Object},
+    function::{Function, UserFunction},
     lexer::{Token, TokenType},
     runtime_env::RuntimeEnv,
-    scopes::Scopes,
+    scopes::{FunctionType, Scopes},
 };
 
 pub enum Right {
     Return(Option<Literal>),
     Error(String),
 }
-fn error(msg: String) -> InterpreterResult {
-    Err(Right::Error(msg))
+impl Right {
+    pub fn error(msg: String) -> InterpreterResult {
+        Err(Right::Error(msg))
+    }
 }
 pub type InterpreterResult = Result<Literal, Right>;
-
-#[derive(Debug, Clone)]
-pub struct UserFunction {
-    pub name: Token,
-    pub params: Vec<Token>,
-    pub body: Box<Stmt>,
-    env: Rc<RefCell<RuntimeEnv>>,
-}
-#[derive(Debug, Clone)]
-pub struct UserFunctionParsed {
-    pub name: Token,
-    pub params: Vec<Token>,
-    pub body: Box<Stmt>,
-}
-
-impl Display for UserFunction {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "{}", self.name.lexeme)
-    }
-}
-impl Display for UserFunctionParsed {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "{}", self.name.lexeme)
-    }
-}
-
-impl UserFunction {
-    pub fn call(&self, args: Vec<Literal>) -> InterpreterResult {
-        if args.len() != self.params.len() {
-            return error(format!(
-                "expected {} arguments but got {}",
-                self.params.len(),
-                args.len()
-            ));
-        }
-        let local_env = Rc::new(RefCell::new(RuntimeEnv::add_scope(Rc::clone(&self.env))));
-        for (param, arg) in self.params.iter().zip(args) {
-            local_env
-                .borrow_mut()
-                .set(param.lexeme.clone(), arg.clone());
-        }
-        Ok(self.body.eval(Rc::clone(&local_env))?)
-    }
-}
-
-impl UserFunctionParsed {
-    pub fn init(&self, env: Rc<RefCell<RuntimeEnv>>) -> UserFunction {
-        UserFunction {
-            name: self.name.clone(),
-            params: self.params.clone(),
-            body: self.body.clone(),
-            env,
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub enum Function {
-    Native(NativeFunction),
-    UserDefined(UserFunction),
-    UserDefinedParsed(UserFunctionParsed),
-}
-impl PartialEq for Function {
-    fn eq(&self, _other: &Self) -> bool {
-        false
-    }
-}
-
-impl Display for Function {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        match self {
-            Function::Native(func) => write!(f, "<native fn {}>", func),
-            Function::UserDefined(func) => write!(f, "<user fn {}>", func),
-            Function::UserDefinedParsed(func) => write!(f, "<user fn parsed {}>", func),
-        }
-    }
-}
-
-impl Function {
-    pub fn call(&self, args: Vec<Literal>) -> InterpreterResult {
-        match self {
-            Function::Native(func) => func.call(args),
-            Function::UserDefined(func) => func.call(args),
-            Function::UserDefinedParsed(_) => unreachable!(),
-        }
-    }
-}
 
 #[derive(Debug, PartialEq, Clone)]
 pub enum Literal {
@@ -110,6 +26,7 @@ pub enum Literal {
     Boolean(bool),
     Nil,
     Function(Function),
+    Object(Object),
 }
 
 impl Display for Literal {
@@ -120,6 +37,7 @@ impl Display for Literal {
             Literal::Boolean(b) => write!(f, "{}", b),
             Literal::Nil => write!(f, "nil"),
             Literal::Function(fun) => write!(f, "{}", fun),
+            Literal::Object(obj) => write!(f, "{}", obj),
         }
     }
 }
@@ -132,12 +50,14 @@ impl Literal {
             Literal::Boolean(b) => *b,
             Literal::Nil => false,
             Literal::Function(_) => true,
+            Literal::Object(_) => true,
         }
     }
     pub fn call(&self, args: Vec<Literal>) -> InterpreterResult {
         match self {
-            Literal::Function(f) => return f.call(args),
-            _ => error("Cannot call non-function value".to_string()),
+            Literal::Function(f) => f.call(args),
+            Literal::Object(Object::Class(obj)) => obj.call(args),
+            _ => Right::error("Cannot call non-function value".to_string()),
         }
     }
 }
@@ -146,11 +66,12 @@ impl Literal {
 pub enum Stmt {
     Expression(Box<Expr>),
     Print(Box<Expr>),
-    Var(Token, Option<Box<Expr>>),
     Block(Vec<Stmt>),
     If(Box<Expr>, Box<Stmt>, Option<Box<Stmt>>),
     While(Box<Expr>, Box<Stmt>),
+    Var(Token, Option<Box<Expr>>),
     Function(Function),
+    Class(Token, Vec<Stmt>),
     Return(Option<Box<Expr>>),
 }
 
@@ -189,6 +110,13 @@ impl Display for Stmt {
                 write!(f, "}}")
             }
             Self::Function(fun) => write!(f, "{}", fun),
+            Self::Class(name, methods) => {
+                write!(f, "class {} {{\n", name)?;
+                for method in methods {
+                    write!(f, "    {}", method)?;
+                }
+                write!(f, "}}")
+            }
             Self::Return(Some(expr)) => write!(f, "return {}", expr),
             Self::Return(None) => write!(f, "return"),
         }
@@ -241,17 +169,34 @@ impl Stmt {
                 }
                 Ok(Literal::Nil)
             }
-            Self::Function(Function::UserDefined(_)) => {
-                unreachable!()
-            }
-            Self::Function(Function::UserDefinedParsed(func @ UserFunctionParsed { name, .. })) => {
+            Self::Function(Function::UserDefined(func @ UserFunction { name, .. })) => {
+                let mut func = func.clone();
+                func.init_env(Rc::clone(&env));
                 env.borrow_mut().set(
                     name.lexeme.clone(),
-                    Literal::Function(Function::UserDefined(func.init(Rc::clone(&env)))),
+                    Literal::Function(Function::UserDefined(func)),
                 );
                 Ok(Literal::Nil)
             }
             Self::Function(Function::Native(_)) => Ok(Literal::Nil),
+            Self::Class(name, methods) => {
+                let mut m = HashMap::new();
+                for method in methods {
+                    match method {
+                        Self::Function(Function::UserDefined(func @ UserFunction { .. })) => {
+                            let mut func = func.clone();
+                            func.init_env(Rc::clone(&env));
+                            m.insert(func.name.lexeme.clone(), func);
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                env.borrow_mut().set(
+                    name.lexeme.clone(),
+                    Literal::Object(Object::Class(Class::new(name.lexeme.clone(), m))),
+                );
+                Ok(Literal::Nil)
+            }
             Self::Return(ret) => match ret {
                 Some(expr) => {
                     let ret = expr.eval(env)?;
@@ -302,6 +247,21 @@ impl Expr {
                 right.resolve(scopes)?;
                 Ok(())
             }
+            Expr::Get(object, name) => {
+                object.resolve(scopes)?;
+                Ok(())
+            }
+            Expr::Set(object, name, value) => {
+                value.resolve(scopes)?;
+                object.resolve(scopes)?;
+
+                Ok(())
+            }
+            Expr::This(t) => {
+                scopes.resolve_self()?;
+                scopes.resolve_local(t)?;
+                Ok(())
+            }
         }
     }
 }
@@ -324,13 +284,36 @@ impl Stmt {
                 scopes.define(&name.lexeme);
                 Ok(())
             }
-            Self::Function(Function::UserDefinedParsed(func @ UserFunctionParsed { .. })) => {
+            Self::Function(Function::UserDefined(func @ UserFunction { .. })) => {
                 scopes.declare(&func.name.lexeme)?;
                 scopes.define(&func.name.lexeme);
-                scopes.resolve_function(func)?;
+                scopes.resolve_function(func, FunctionType::Function)?;
                 Ok(())
             }
             Self::Function(_) => Ok(()),
+            Self::Class(name, methods) => {
+                scopes.declare(&name.lexeme)?;
+                scopes.define(&name.lexeme);
+
+                scopes.add_scope();
+                scopes.add_class_scope();
+
+                scopes.declare("this")?;
+                scopes.define("this");
+
+                for method in methods {
+                    match method {
+                        Self::Function(Function::UserDefined(func @ UserFunction { .. })) => {
+                            scopes.resolve_function(func, FunctionType::Method)?;
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+
+                scopes.remove_class_scope();
+                scopes.remove_scope();
+                Ok(())
+            }
             Self::Expression(expr) => Ok(expr.resolve(scopes)?),
             Self::Print(expr) => Ok(expr.resolve(scopes)?),
             Self::If(cond, then_branch, else_branch) => {
@@ -345,7 +328,7 @@ impl Stmt {
                 if let Some(expr) = expr {
                     expr.resolve(scopes)?;
                 }
-                scopes.resolve_return()?;
+                scopes.resolve_return(expr)?;
 
                 Ok(())
             }
@@ -361,13 +344,16 @@ impl Stmt {
 #[derive(Debug, PartialEq, Clone)]
 pub enum Expr {
     Binary(Box<Expr>, Token, Box<Expr>),
+    Logical(Box<Expr>, Token, Box<Expr>),
     Unary(Token, Box<Expr>),
     Grouping(Box<Expr>),
     Literal(Literal),
     Var(Token),
     Assign(Token, Box<Expr>),
-    Logical(Box<Expr>, Token, Box<Expr>),
+    Get(Box<Expr>, Token),
+    Set(Box<Expr>, Token, Box<Expr>),
     Call(Box<Expr>, Vec<Box<Expr>>),
+    This(Token),
 }
 
 impl Display for Expr {
@@ -388,6 +374,9 @@ impl Display for Expr {
                     .join(", ");
                 write!(f, "{}({})", callee, args_str)
             }
+            Expr::Get(object, name) => write!(f, "{}.{}", object, name.lexeme),
+            Expr::Set(object, name, value) => write!(f, "{}.{} = {}", object, name.lexeme, value),
+            Expr::This(_) => write!(f, "this"),
         }
     }
 }
@@ -405,58 +394,58 @@ impl Expr {
                         (Literal::String(l), Literal::String(r)) => {
                             Ok(Literal::String(format!("{}{}", l, r)))
                         }
-                        (l, r) => error(format!("could not add {l} and {r}")),
+                        (l, r) => Right::error(format!("could not add {l} and {r}")),
                     },
                     TokenType::Minus => match (left, right) {
                         (Literal::Number(l), Literal::Number(r)) => Ok(Literal::Number(l - r)),
-                        (l, r) => error(format!("could not subtract {l} and {r}")),
+                        (l, r) => Right::error(format!("could not subtract {l} and {r}")),
                     },
                     TokenType::Star => match (left, right) {
                         (Literal::Number(l), Literal::Number(r)) => Ok(Literal::Number(l * r)),
-                        (l, r) => error(format!("could not multiply {l} and {r}")),
+                        (l, r) => Right::error(format!("could not multiply {l} and {r}")),
                     },
                     TokenType::Slash => match (left, right) {
                         (Literal::Number(l), Literal::Number(r)) => Ok(Literal::Number(l / r)),
-                        (l, r) => error(format!("could not divide {l} and {r}")),
+                        (l, r) => Right::error(format!("could not divide {l} and {r}")),
                     },
                     TokenType::Less => match (left, right) {
                         (Literal::Number(l), Literal::Number(r)) => Ok(Literal::Boolean(l < r)),
-                        (l, r) => error(format!("could not compare {l} and {r}")),
+                        (l, r) => Right::error(format!("could not compare {l} and {r}")),
                     },
                     TokenType::LessEqual => match (left, right) {
                         (Literal::Number(l), Literal::Number(r)) => Ok(Literal::Boolean(l <= r)),
-                        (l, r) => error(format!("could not compare {l} and {r}")),
+                        (l, r) => Right::error(format!("could not compare {l} and {r}")),
                     },
                     TokenType::Greater => match (left, right) {
                         (Literal::Number(l), Literal::Number(r)) => Ok(Literal::Boolean(l > r)),
-                        (l, r) => error(format!("could not compare {l} and {r}")),
+                        (l, r) => Right::error(format!("could not compare {l} and {r}")),
                     },
                     TokenType::GreaterEqual => match (left, right) {
                         (Literal::Number(l), Literal::Number(r)) => Ok(Literal::Boolean(l >= r)),
-                        (l, r) => error(format!("could not compare {l} and {r}")),
+                        (l, r) => Right::error(format!("could not compare {l} and {r}")),
                     },
                     TokenType::BangEqual => match (left, right) {
                         (Literal::Number(l), Literal::Number(r)) => Ok(Literal::Boolean(l != r)),
                         (Literal::String(l), Literal::String(r)) => Ok(Literal::Boolean(l != r)),
                         (Literal::Boolean(l), Literal::Boolean(r)) => Ok(Literal::Boolean(l != r)),
                         (Literal::Nil, Literal::Nil) => Ok(Literal::Boolean(false)),
-                        (l, r) => error(format!("could not compare {l} and {r}")),
+                        (l, r) => Right::error(format!("could not compare {l} and {r}")),
                     },
                     TokenType::EqualEqual => match (left, right) {
                         (Literal::Number(l), Literal::Number(r)) => Ok(Literal::Boolean(l == r)),
                         (Literal::String(l), Literal::String(r)) => Ok(Literal::Boolean(l == r)),
                         (Literal::Boolean(l), Literal::Boolean(r)) => Ok(Literal::Boolean(l == r)),
                         (Literal::Nil, Literal::Nil) => Ok(Literal::Boolean(false)),
-                        (l, r) => error(format!("could not compare {l} and {r}")),
+                        (l, r) => Right::error(format!("could not compare {l} and {r}")),
                     },
-                    _ => error(format!("unsupported operator: {op}")),
+                    _ => Right::error(format!("unsupported operator: {op}")),
                 }
             }
             Expr::Unary(op, right) => match right.eval(env) {
                 Ok(literal) => match op.kind {
                     TokenType::Minus => match literal {
                         Literal::Number(n) => Ok(Literal::Number(-n)),
-                        l => error(format!("could not negate {l}")),
+                        l => Right::error(format!("could not negate {l}")),
                     },
                     TokenType::Bang => match literal {
                         Literal::Number(0.0) => Ok(Literal::Boolean(true)),
@@ -466,9 +455,9 @@ impl Expr {
                         Literal::Boolean(true) => Ok(Literal::Boolean(false)),
                         Literal::Boolean(false) => Ok(Literal::Boolean(true)),
                         Literal::Nil => Ok(Literal::Boolean(true)),
-                        l => error(format!("could not invert {l}")),
+                        l => Right::error(format!("could not invert {l}")),
                     },
-                    _ => error(format!("unsupported operator: {op}")),
+                    _ => Right::error(format!("unsupported operator: {op}")),
                 },
                 Err(e) => Err(e),
             },
@@ -481,13 +470,13 @@ impl Expr {
                 };
                 match val {
                     Some(val) => Ok(val),
-                    None => error(format!("undefined variable: {v}")),
+                    None => Right::error(format!("undefined variable: {v}")),
                 }
             }
             Expr::Assign(name, value) => {
                 let val = value.eval(Rc::clone(&env))?;
                 if let Err(err) = env.borrow_mut().assign(&name.lexeme, val.clone()) {
-                    return error(format!("could not assign {name}: {err}"));
+                    return Right::error(format!("could not assign {name}: {err}"));
                 }
                 Ok(val)
             }
@@ -515,6 +504,31 @@ impl Expr {
                     err => err,
                 }
             }
+            Expr::Get(object, name) => {
+                let object = object.eval(Rc::clone(&env))?;
+
+                match object {
+                    Literal::Object(Object::Instance(instance)) => {
+                        instance.as_ref().borrow().get(&name.lexeme)
+                    }
+                    _ => Right::error(format!("cannot get property {name} on {object}")),
+                }
+            }
+            Expr::Set(object, name, value) => {
+                let mut object = object.eval(Rc::clone(&env))?;
+
+                match object {
+                    Literal::Object(Object::Instance(ref mut instance)) => {
+                        let value = value.eval(Rc::clone(&env))?;
+                        instance.as_ref().borrow_mut().set(&name.lexeme, value)
+                    }
+                    _ => Right::error(format!("cannot set property {name} on {object}")),
+                }
+            }
+            Expr::This(_) => match env.borrow().get("this") {
+                Some((t, _)) => Ok(t.clone()),
+                None => Right::error("no 'this' in scope".to_string()),
+            },
         }
     }
 }

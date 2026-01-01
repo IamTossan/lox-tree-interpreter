@@ -1,3 +1,5 @@
+mod class;
+mod function;
 mod globals;
 mod interpreter;
 mod lexer;

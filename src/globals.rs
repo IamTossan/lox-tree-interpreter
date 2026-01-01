@@ -3,10 +3,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use crate::{
-    interpreter::{InterpreterResult, Literal},
-    runtime_env::RuntimeEnv,
-};
+use crate::interpreter::{InterpreterResult, Literal};
 
 #[derive(Debug, PartialEq, Clone)]
 pub enum NativeFunction {

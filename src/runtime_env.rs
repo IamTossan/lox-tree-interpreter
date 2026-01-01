@@ -1,9 +1,6 @@
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
-use crate::{
-    globals::NativeFunction,
-    interpreter::{Function, Literal},
-};
+use crate::{function::Function, globals::NativeFunction, interpreter::Literal};
 
 #[derive(Clone, Debug)]
 pub struct RuntimeEnv {
