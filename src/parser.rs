@@ -66,6 +66,19 @@ impl Parser {
 
         let identifier = Parser::consume_token(tokens, TokenType::Identifier)?;
 
+        let mut superclass = None;
+        if let Some(Token {
+            kind: TokenType::Less,
+            ..
+        }) = tokens.peek()
+        {
+            Parser::consume_token(tokens, TokenType::Less)?;
+            match Parser::parse_primary(tokens)? {
+                v @ Expr::Var(_) => superclass = Some(Box::new(v)),
+                _ => return Err("Superclass must be an identifier".to_string()),
+            }
+        }
+
         Parser::consume_token(tokens, TokenType::LeftBrace)?;
         let mut methods = Vec::new();
         while let Some(token) = tokens.peek() {
@@ -77,7 +90,7 @@ impl Parser {
             methods.push(method);
         }
 
-        Ok(Stmt::Class(identifier, methods))
+        Ok(Stmt::Class(identifier, superclass, methods))
     }
 
     fn parse_function_declaration(
@@ -520,6 +533,11 @@ impl Parser {
                 TokenType::Nil => Ok(Expr::Literal(Literal::Nil)),
                 TokenType::This => Ok(Expr::This(token)),
                 TokenType::Identifier => Ok(Expr::Var(token)),
+                TokenType::Super => {
+                    Parser::consume_token(tokens, TokenType::Dot)?;
+                    let method = Parser::consume_token(tokens, TokenType::Identifier)?;
+                    Ok(Expr::Super(token, method))
+                }
                 TokenType::LeftParen => match Parser::parse_expression(tokens) {
                     Ok(expr) => match tokens.next() {
                         Some(Token {

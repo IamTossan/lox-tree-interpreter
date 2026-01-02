@@ -28,6 +28,7 @@ impl Display for Object {
 #[derive(Debug, Clone)]
 pub struct Class {
     pub name: String,
+    superclass: Option<Box<Class>>,
     methods: HashMap<String, UserFunction>,
 }
 impl PartialEq for Class {
@@ -43,8 +44,16 @@ impl Display for Class {
 }
 
 impl Class {
-    pub fn new(name: String, methods: HashMap<String, UserFunction>) -> Self {
-        Class { name, methods }
+    pub fn new(
+        name: String,
+        superclass: Option<Box<Class>>,
+        methods: HashMap<String, UserFunction>,
+    ) -> Self {
+        Class {
+            name,
+            superclass,
+            methods,
+        }
     }
     pub fn call(&self, args: Vec<Literal>) -> InterpreterResult {
         let instance = Rc::new(RefCell::new(Instance::new(self.name.clone(), self)));
@@ -56,6 +65,12 @@ impl Class {
         }
 
         Ok(Literal::Object(Object::Instance(instance)))
+    }
+    pub fn find_method(&self, name: &str) -> Option<&UserFunction> {
+        self.methods.get(name).or_else(|| match self.superclass {
+            None => None,
+            Some(ref superclass) => superclass.find_method(name),
+        })
     }
 }
 
@@ -79,7 +94,7 @@ impl Instance {
             return Ok(value.clone());
         }
 
-        if let Some(method) = self.class.methods.get(name) {
+        if let Some(method) = self.class.find_method(name) {
             return Ok(Literal::Function(crate::function::Function::UserDefined(
                 method.clone().bind(Rc::new(RefCell::new(self.clone()))),
             )));

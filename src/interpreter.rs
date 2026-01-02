@@ -5,7 +5,7 @@ use crate::{
     function::{Function, UserFunction},
     lexer::{Token, TokenType},
     runtime_env::RuntimeEnv,
-    scopes::{FunctionType, Scopes},
+    scopes::{ClassType, FunctionType, Scopes},
 };
 
 pub enum Right {
@@ -71,7 +71,7 @@ pub enum Stmt {
     While(Box<Expr>, Box<Stmt>),
     Var(Token, Option<Box<Expr>>),
     Function(Function),
-    Class(Token, Vec<Stmt>),
+    Class(Token, Option<Box<Expr>>, Vec<Stmt>),
     Return(Option<Box<Expr>>),
 }
 
@@ -110,8 +110,12 @@ impl Display for Stmt {
                 write!(f, "}}")
             }
             Self::Function(fun) => write!(f, "{}", fun),
-            Self::Class(name, methods) => {
-                write!(f, "class {} {{\n", name)?;
+            Self::Class(name, superclass, methods) => {
+                write!(f, "class {}", name)?;
+                if let Some(s) = superclass {
+                    write!(f, " extends {}", s)?;
+                }
+                write!(f, " {{\n")?;
                 for method in methods {
                     write!(f, "    {}", method)?;
                 }
@@ -179,7 +183,21 @@ impl Stmt {
                 Ok(Literal::Nil)
             }
             Self::Function(Function::Native(_)) => Ok(Literal::Nil),
-            Self::Class(name, methods) => {
+            Self::Class(name, superclass, methods) => {
+                let superclass = match superclass {
+                    None => None,
+                    Some(superclass) => match superclass.eval(Rc::clone(&env))? {
+                        Literal::Object(Object::Class(c)) => {
+                            env.borrow_mut().set(
+                                "super".to_string(),
+                                Literal::Object(Object::Class(c.clone())),
+                            );
+                            Some(Box::new(c))
+                        }
+                        _ => return Right::error("Superclass must be a class".to_string()),
+                    },
+                };
+
                 let mut m = HashMap::new();
                 for method in methods {
                     match method {
@@ -193,7 +211,11 @@ impl Stmt {
                 }
                 env.borrow_mut().set(
                     name.lexeme.clone(),
-                    Literal::Object(Object::Class(Class::new(name.lexeme.clone(), m))),
+                    Literal::Object(Object::Class(Class::new(
+                        name.lexeme.clone(),
+                        superclass,
+                        m,
+                    ))),
                 );
                 Ok(Literal::Nil)
             }
@@ -208,63 +230,6 @@ impl Stmt {
     }
 }
 
-impl Expr {
-    pub fn resolve(&mut self, scopes: &Scopes) -> Result<(), String> {
-        match self {
-            Expr::Var(v) => {
-                if scopes.has_uninitialized(&v.lexeme) {
-                    Err(format!(
-                        "Cannot read local variable '{}' in its own initializer",
-                        v.lexeme
-                    ))
-                } else {
-                    scopes.resolve_local(v)?;
-                    Ok(())
-                }
-            }
-            Expr::Assign(name, value) => {
-                value.resolve(scopes)?;
-                scopes.resolve_local(name)?;
-                Ok(())
-            }
-            Expr::Binary(left, _, right) => {
-                left.resolve(scopes)?;
-                right.resolve(scopes)?;
-                Ok(())
-            }
-            Expr::Call(callee, params) => {
-                callee.resolve(scopes)?;
-                for param in params {
-                    param.resolve(scopes)?;
-                }
-                Ok(())
-            }
-            Expr::Grouping(expr) => expr.resolve(scopes),
-            Expr::Literal(_) => Ok(()),
-            Expr::Unary(_, expr) => expr.resolve(scopes),
-            Expr::Logical(left, _, right) => {
-                left.resolve(scopes)?;
-                right.resolve(scopes)?;
-                Ok(())
-            }
-            Expr::Get(object, name) => {
-                object.resolve(scopes)?;
-                Ok(())
-            }
-            Expr::Set(object, name, value) => {
-                value.resolve(scopes)?;
-                object.resolve(scopes)?;
-
-                Ok(())
-            }
-            Expr::This(t) => {
-                scopes.resolve_self()?;
-                scopes.resolve_local(t)?;
-                Ok(())
-            }
-        }
-    }
-}
 impl Stmt {
     pub fn resolve(&mut self, scopes: &mut Scopes) -> Result<(), String> {
         match self {
@@ -291,12 +256,31 @@ impl Stmt {
                 Ok(())
             }
             Self::Function(_) => Ok(()),
-            Self::Class(name, methods) => {
+            Self::Class(name, superclass, methods) => {
                 scopes.declare(&name.lexeme)?;
                 scopes.define(&name.lexeme);
+                if superclass.is_some() {
+                    scopes.add_scope();
+                    scopes.declare("super")?;
+                    scopes.define("super");
+
+                    let superclass_copy = superclass.clone().unwrap();
+                    match *superclass_copy {
+                        Expr::Var(var) => {
+                            if var.lexeme == name.lexeme {
+                                return Err("A class cannot inherit from itself".to_string());
+                            }
+                        }
+                        _ => unreachable!(),
+                    }
+                    superclass.clone().unwrap().resolve(scopes)?;
+                }
 
                 scopes.add_scope();
-                scopes.add_class_scope();
+                match superclass {
+                    Some(_) => scopes.add_class_scope(ClassType::Subclass),
+                    None => scopes.add_class_scope(ClassType::Class),
+                }
 
                 scopes.declare("this")?;
                 scopes.define("this");
@@ -312,6 +296,9 @@ impl Stmt {
 
                 scopes.remove_class_scope();
                 scopes.remove_scope();
+                if superclass.is_some() {
+                    scopes.remove_scope();
+                }
                 Ok(())
             }
             Self::Expression(expr) => Ok(expr.resolve(scopes)?),
@@ -354,6 +341,7 @@ pub enum Expr {
     Set(Box<Expr>, Token, Box<Expr>),
     Call(Box<Expr>, Vec<Box<Expr>>),
     This(Token),
+    Super(Token, Token),
 }
 
 impl Display for Expr {
@@ -377,6 +365,7 @@ impl Display for Expr {
             Expr::Get(object, name) => write!(f, "{}.{}", object, name.lexeme),
             Expr::Set(object, name, value) => write!(f, "{}.{} = {}", object, name.lexeme, value),
             Expr::This(_) => write!(f, "this"),
+            Expr::Super(_, method) => write!(f, "super.{}", method.lexeme),
         }
     }
 }
@@ -529,6 +518,83 @@ impl Expr {
                 Some((t, _)) => Ok(t.clone()),
                 None => Right::error("no 'this' in scope".to_string()),
             },
+            Expr::Super(_t, method) => match env.borrow().get("super") {
+                Some((Literal::Object(Object::Class(t)), distance)) => {
+                    if let Some(Literal::Object(Object::Instance(obj))) =
+                        env.borrow().get_at(distance - 1, "this")
+                    {
+                        match t.find_method(&method.lexeme).map(|f| f.bind(obj)) {
+                            Some(method) => Ok(Literal::Function(Function::UserDefined(method))),
+                            None => Right::error(format!("undefined property {method}")),
+                        }
+                    } else {
+                        Right::error("no 'this' in scope".to_string())
+                    }
+                }
+                Some(_) | None => Right::error("no 'super' in scope".to_string()),
+            },
+        }
+    }
+}
+
+impl Expr {
+    pub fn resolve(&mut self, scopes: &Scopes) -> Result<(), String> {
+        match self {
+            Expr::Var(v) => {
+                if scopes.has_uninitialized(&v.lexeme) {
+                    Err(format!(
+                        "Cannot read local variable '{}' in its own initializer",
+                        v.lexeme
+                    ))
+                } else {
+                    scopes.resolve_local(v)?;
+                    Ok(())
+                }
+            }
+            Expr::Assign(name, value) => {
+                value.resolve(scopes)?;
+                scopes.resolve_local(name)?;
+                Ok(())
+            }
+            Expr::Binary(left, _, right) => {
+                left.resolve(scopes)?;
+                right.resolve(scopes)?;
+                Ok(())
+            }
+            Expr::Call(callee, params) => {
+                callee.resolve(scopes)?;
+                for param in params {
+                    param.resolve(scopes)?;
+                }
+                Ok(())
+            }
+            Expr::Grouping(expr) => expr.resolve(scopes),
+            Expr::Literal(_) => Ok(()),
+            Expr::Unary(_, expr) => expr.resolve(scopes),
+            Expr::Logical(left, _, right) => {
+                left.resolve(scopes)?;
+                right.resolve(scopes)?;
+                Ok(())
+            }
+            Expr::Get(object, name) => {
+                object.resolve(scopes)?;
+                Ok(())
+            }
+            Expr::Set(object, name, value) => {
+                value.resolve(scopes)?;
+                object.resolve(scopes)?;
+
+                Ok(())
+            }
+            Expr::This(t) => {
+                scopes.resolve_self()?;
+                scopes.resolve_local(t)?;
+                Ok(())
+            }
+            Expr::Super(t, _) => {
+                scopes.resolve_super(t)?;
+                Ok(())
+            }
         }
     }
 }

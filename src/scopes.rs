@@ -21,6 +21,7 @@ pub enum FunctionType {
 pub enum ClassType {
     None,
     Class,
+    Subclass,
 }
 
 impl Scopes {
@@ -40,8 +41,8 @@ impl Scopes {
         self.scopes.pop();
     }
 
-    pub fn add_class_scope(&mut self) {
-        self.class_scope = ClassType::Class;
+    pub fn add_class_scope(&mut self, class_type: ClassType) {
+        self.class_scope = class_type;
     }
 
     pub fn remove_class_scope(&mut self) {
@@ -122,6 +123,14 @@ impl Scopes {
         match self.class_scope {
             ClassType::None => Err("Cannot use 'this' outside of a class".to_string()),
             _ => Ok(()),
+        }
+    }
+
+    pub fn resolve_super(&self, name: &mut Token) -> Result<(), String> {
+        match self.class_scope {
+            ClassType::None => Err("Cannot use 'super' outside of a class".to_string()),
+            ClassType::Class => Err("Cannot use 'super' in a class with no superclass".to_string()),
+            ClassType::Subclass => self.resolve_local(name),
         }
     }
 }
