@@ -47,7 +47,7 @@ pub fn run_repl() -> Result<(), Box<dyn std::error::Error>> {
 
 fn run(input: &str, env: Rc<RefCell<RuntimeEnv>>) -> Result<(), Box<dyn std::error::Error>> {
     let (tokens, errors): (Vec<_>, Vec<_>) = Lexer::new(input).partition(|x| x.is_ok());
-    println!("tokens: {:#?}", tokens);
+    // println!("tokens: {:#?}", tokens);
     if !errors.is_empty() {
         for err in errors.into_iter().map(|err| err.unwrap_err()) {
             eprintln!("{err:?}");
@@ -57,7 +57,7 @@ fn run(input: &str, env: Rc<RefCell<RuntimeEnv>>) -> Result<(), Box<dyn std::err
     let mut scopes = Scopes::new();
     match Parser::parse(tokens.into_iter().map(|x| x.unwrap()).collect()) {
         Ok(mut ast) => {
-            println!("ast: {:#?}", ast);
+            // println!("ast: {:#?}", ast);
             for t in ast.iter_mut() {
                 t.resolve(&mut scopes)?;
                 let res = t.eval(Rc::clone(&env));

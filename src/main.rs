@@ -1,5 +1,5 @@
 use clap::Parser;
-use lox::{run_file, run_repl};
+use lox_tree_interpreter::{run_file, run_repl};
 
 #[derive(Parser, Debug)]
 #[command(about, long_about = None)]
